@@ -58,10 +58,14 @@ public class SettingsController(
         if (Admin() is { } refused)
             return refused;
         var c = configuration.Load(copy: true);
-        c.Enabled = body.Enabled;
-        c.DryRun = body.DryRun;
-        c.SkipIfEmbeddedJapanese = body.SkipIfEmbeddedJapanese;
-        c.UseArchives = body.UseArchives;
+        if (body.Enabled is { } enabled)
+            c.Enabled = enabled;
+        if (body.DryRun is { } dryRun)
+            c.DryRun = dryRun;
+        if (body.SkipIfEmbeddedJapanese is { } skipEmbedded)
+            c.SkipIfEmbeddedJapanese = skipEmbedded;
+        if (body.UseArchives is { } archives)
+            c.UseArchives = archives;
         if (!string.IsNullOrWhiteSpace(body.PreferredFormats))
             c.PreferredFormats = body.PreferredFormats.Trim();
         if (!string.IsNullOrWhiteSpace(body.ApiKey))
@@ -290,22 +294,22 @@ public sealed class JimakuSettings
 /// <summary>New settings; an empty key keeps the saved one, a missing value keeps its setting.</summary>
 public sealed class JimakuSettingsUpdate
 {
-    /// <summary>Look for subtitles on import and moves.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Look for subtitles on import and moves; null keeps it.</summary>
+    public bool? Enabled { get; set; }
 
-    /// <summary>Only log what would be written.</summary>
-    public bool DryRun { get; set; } = true;
+    /// <summary>Only log what would be written; null keeps it.</summary>
+    public bool? DryRun { get; set; }
 
     /// <summary>The API key, or empty to keep.</summary>
     public string? ApiKey { get; set; }
 
-    /// <summary>Skip files with an embedded Japanese text track.</summary>
-    public bool SkipIfEmbeddedJapanese { get; set; } = true;
+    /// <summary>Skip files with an embedded Japanese text track; null keeps it.</summary>
+    public bool? SkipIfEmbeddedJapanese { get; set; }
 
-    /// <summary>Use ZIP archives when there is no single file.</summary>
-    public bool UseArchives { get; set; } = true;
+    /// <summary>Use ZIP archives when there is no single file; null keeps it.</summary>
+    public bool? UseArchives { get; set; }
 
-    /// <summary>Formats, best first.</summary>
+    /// <summary>Formats, best first; empty keeps them.</summary>
     public string? PreferredFormats { get; set; }
 
     /// <summary>AniDB anime IDs never to fetch for; null keeps the list.</summary>
