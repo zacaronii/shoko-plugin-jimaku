@@ -183,7 +183,7 @@ page (in the Web UI's plugin pages, for admins):
 
 | Setting | Default | |
 |---|---|---|
-| Enabled | on | Handle files as Shoko recognises or moves them. The buttons work either way. |
+| Enabled | off | Handle files as Shoko recognises or moves them. The buttons work either way. |
 | Jimaku API key | | Masked. Without it nothing is fetched. |
 | Dry run | **on** | Search and log; download and write nothing. |
 | Preferred formats | `ass,srt` | Best first. Only ass, ssa and srt are understood. |
@@ -272,7 +272,9 @@ every file is written to a temporary folder.
   resets the switches it does not name; a ZIP holding the same file name
   twice no longer fails the episode (the first is used); the mappings
   download is capped at 64 MB (the cached copy is kept); the page no longer
-  suggests putting the API key in the address.
+  suggests putting the API key in the address. New installs start with
+  the plugin off (as the other plugins do); an existing install keeps its
+  saved setting.
 - **0.2.0**: the report, per-show control, all settings on the page.
 
 ## License

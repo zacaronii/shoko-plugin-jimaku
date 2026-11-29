@@ -110,4 +110,13 @@ public class ControllerTests
 
         Assert.Equal(0, store.Saves);
     }
+
+    [Fact]
+    public void ANewInstall_StartsOff_AndInDryRun()
+    {
+        var config = new JimakuConfiguration();
+
+        Assert.False(config.Enabled);
+        Assert.True(config.DryRun);
+    }
 }

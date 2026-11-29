@@ -186,7 +186,7 @@ internal sealed class Harness : IDisposable
 {
     public FakeJimaku Jimaku { get; } = new();
 
-    public JimakuConfiguration Config { get; } = new() { ApiKey = FakeJimaku.Key, DryRun = false };
+    public JimakuConfiguration Config { get; } = new() { ApiKey = FakeJimaku.Key, Enabled = true, DryRun = false };
 
     public Dictionary<int, IReadOnlyList<MappingTarget>> Map { get; } = [];
 

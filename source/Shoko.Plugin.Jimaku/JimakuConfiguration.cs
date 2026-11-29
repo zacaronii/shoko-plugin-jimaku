@@ -21,8 +21,8 @@ public class JimakuConfiguration : IPluginConfiguration
     /// Whether new and moved files are handled at all.
     /// </summary>
     [Display(Name = "Enabled", Description = "Look for subtitles when Shoko recognises a file or moves it. Off: nothing happens except what the buttons below start.")]
-    [DefaultValue(true)]
-    public bool Enabled { get; set; } = true;
+    [DefaultValue(false)]
+    public bool Enabled { get; set; } = false;
 
     /// <summary>
     /// The Jimaku API key. Masked by Shoko.
