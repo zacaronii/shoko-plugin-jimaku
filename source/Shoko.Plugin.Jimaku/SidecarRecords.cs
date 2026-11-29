@@ -36,6 +36,15 @@ public sealed class SidecarRecord
 
     /// <summary>When it was written.</summary>
     public DateTimeOffset WrittenAt { get; set; }
+
+    /// <summary>The AniDB anime of the video; 0 in records written before 0.2.0.</summary>
+    public int AnidbAnimeID { get; set; }
+
+    /// <summary>The series title, for the report; null in records written before 0.2.0.</summary>
+    public string? SeriesTitle { get; set; }
+
+    /// <summary>The AniDB episode number; 0 in records written before 0.2.0.</summary>
+    public int EpisodeNumber { get; set; }
 }
 
 /// <summary>
@@ -177,7 +186,19 @@ public sealed class SidecarRecords
     /// Deletes every written file that is still exactly as written, and
     /// forgets every record. A file changed since is kept and logged.
     /// </summary>
-    public UndoResult UndoAll()
+    /// <param name="removedVideoIDs">When given, gets the videos whose files were deleted or already gone.</param>
+    public UndoResult UndoAll(ICollection<int>? removedVideoIDs = null) => UndoWhere(_ => true, removedVideoIDs);
+
+    /// <summary>
+    /// Deletes the written files the records chosen by
+    /// <paramref name="which"/> point to, when still exactly as written, and
+    /// forgets those records. A file changed since is kept and logged (its
+    /// record is forgotten, as with <see cref="UndoAll"/>); other records are
+    /// left alone.
+    /// </summary>
+    /// <param name="which">The records to undo.</param>
+    /// <param name="removedVideoIDs">When given, gets the videos whose files were deleted or already gone.</param>
+    public UndoResult UndoWhere(Func<SidecarRecord, bool> which, ICollection<int>? removedVideoIDs = null)
     {
         lock (_lock)
         {
@@ -185,9 +206,16 @@ public sealed class SidecarRecords
             var kept = new List<SidecarRecord>();
             foreach (var record in Load())
             {
+                if (!which(record))
+                {
+                    kept.Add(record);
+                    continue;
+                }
+
                 if (!File.Exists(record.Path))
                 {
                     missing++;
+                    removedVideoIDs?.Add(record.VideoID);
                     continue;
                 }
 
@@ -202,6 +230,7 @@ public sealed class SidecarRecords
                 {
                     File.Delete(record.Path);
                     deleted++;
+                    removedVideoIDs?.Add(record.VideoID);
                     _logger.LogInformation("Undo: deleted {Path}.", record.Path);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

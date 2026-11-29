@@ -114,9 +114,11 @@ written. Their encoding is kept as uploaded.
 
 ### Undo
 
-**Undo all written subtitles** (in the plugin's settings) deletes every file
+**Undo all written subtitles** (on the plugin's page) deletes every file
 the plugin wrote that is still exactly as written, and forgets the list. A
-file you changed since is kept, and named in the log.
+file you changed since is kept, and named in the log. **Undo this show** in a
+report row does the same for one series only. Both ask for a confirmation on
+the page. The next scan fetches the files again unless the series is excluded.
 
 The list is `written-subtitles.json` in the plugin's database folder.
 
@@ -124,9 +126,9 @@ The list is `written-subtitles.json` in the plugin's database folder.
 
 1. **A Jimaku account and API key.** Register at <https://jimaku.cc> (free;
    no e-mail needed), open your account page and generate an API key.
-2. In the Web UI, open **Settings → Plugins → Jimaku Subtitles**, paste the
-   key into **Jimaku API key**, and save. Shoko masks it in the Web UI and
-   the API.
+2. In the Web UI, open the plugin's page (**Jimaku settings**, see below),
+   paste the key into **Jimaku API key**, and save. The page never shows the
+   key back.
 3. Leave **Dry run** on. New files are now handled as they come; the log
    shows lines like:
 
@@ -143,13 +145,33 @@ The list is `written-subtitles.json` in the plugin's database folder.
    Library scan finished: 812 videos; 0 written, 640 would be written (dry run), 97 not on Jimaku, 75 skipped (already have one, specials, waiting), 0 failed.
    ```
 
-   **Stop library scan** drops what the scan still has queued.
+   The page's **Report** shows the same counts and, per series, what
+   happened to each episode. **Stop scan** drops what the scan still has
+   queued.
 5. When the dry-run lines look right, turn **Dry run** off, save, and press
    **Scan whole library** again.
 
 Jellyfin sees a new sidecar at its next library scan. With Shokofin's
 virtual file system, the sidecar is linked next to the video's link when the
 VFS is rebuilt (also at a library scan).
+
+### The plugin's page
+
+Shoko 6's Web UI has no settings page for plugins, so the plugin has its own
+page (in the Web UI's plugin pages, for admins):
+
+- **Library**: scan the whole library, stop a scan, undo everything.
+- **Settings**, folded once a key is saved, with a **More** section for the
+  rarely changed ones below.
+- **Report**: when the last scan ran (live or dry run) and its counts, then a
+  per-series list, folded: a name filter, one chip per status to show only
+  that kind, problems first (failed, not on Jimaku, skipped), then the rest
+  by name. A row opens to its episodes (the Jimaku file used, or why not)
+  and three buttons: **Re-check this show** (queues its videos now, following
+  the dry-run setting), **Undo this show**, and **Exclude** / **Include
+  again**. Subtitles written earlier (by imports or older scans) show too,
+  from `written-subtitles.json`. The last scan is kept in `last-scan.json`
+  beside it.
 
 ### Settings
 
@@ -161,6 +183,7 @@ VFS is rebuilt (also at a library scan).
 | Preferred formats | `ass,srt` | Best first. Only ass, ssa and srt are understood. |
 | Skip files with an embedded Japanese track | on | Text tracks only. |
 | Use ZIP archives | on | |
+| Never fetch for these series | empty | AniDB anime IDs; skipped with the reason "excluded". Set from the report's rows or as a list. |
 | Language tag | `ja` | `video.ja.ass`. Jellyfin reads `ja`, `jpn` or `jp` as Japanese. |
 | Wait after import (seconds) | 120 | Each new event for a video restarts the wait. |
 | Jimaku requests per minute | 20 | Jimaku allows 25 a minute per address. |
@@ -175,7 +198,8 @@ is saved. The plugin waits the settle time after the last event for a
 video. A file that still sits in a **drop source** folder then waits longer,
 since Shoko's renamer is expected to move it; the move event queues it again.
 If no move comes (relocation is off), the subtitle is written where the file
-is after three waits of 5 minutes; Shoko moves it along with the video if the video is
+is after three waits of 5 minutes (a scan or re-check does not wait: it lists
+the file as "waiting for Shoko's move"); Shoko moves it along with the video if the video is
 moved later.
 
 A file not linked to an episode yet (its anime still being fetched from

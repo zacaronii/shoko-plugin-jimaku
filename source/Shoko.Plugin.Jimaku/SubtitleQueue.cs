@@ -48,6 +48,10 @@ public sealed class SubtitleQueue : BackgroundService
 
     private readonly ILogger _logger;
 
+    private readonly ReportStore _report;
+
+    private readonly Func<int, IEnumerable<int>> _seriesVideoIDs;
+
     private readonly ConcurrentDictionary<int, Pending> _pending = new();
 
     private readonly object _scanLock = new();
@@ -61,6 +65,9 @@ public sealed class SubtitleQueue : BackgroundService
         public int Attempts { get; set; }
 
         public bool IsScan { get; set; }
+
+        /// <summary>Put the outcome in the report (a scan, or a re-checked series).</summary>
+        public bool Report { get; set; }
     }
 
     private sealed class ScanTally
@@ -86,6 +93,8 @@ public sealed class SubtitleQueue : BackgroundService
         IVideoReleaseService releases,
         SubtitleService service,
         SidecarRecords records,
+        ReportStore report,
+        ILibraryLookup library,
         ConfigurationProvider<JimakuConfiguration> configurationProvider,
         ILogger<SubtitleQueue> logger
     ) : this(
@@ -95,7 +104,9 @@ public sealed class SubtitleQueue : BackgroundService
         records,
         () => configurationProvider.Load(),
         TimeProvider.System,
-        logger)
+        logger,
+        report,
+        library.SeriesVideoIDs)
     {
         _videos = videos;
         _releases = releases;
@@ -108,8 +119,12 @@ public sealed class SubtitleQueue : BackgroundService
         SidecarRecords records,
         Func<JimakuConfiguration> config,
         TimeProvider time,
-        ILogger logger)
+        ILogger logger,
+        ReportStore? report = null,
+        Func<int, IEnumerable<int>>? seriesVideoIDs = null)
     {
+        _report = report ?? new ReportStore(null, time, logger);
+        _seriesVideoIDs = seriesVideoIDs ?? (_ => []);
         _describe = describe;
         _allVideoIDs = allVideoIDs;
         _service = service;
@@ -121,6 +136,22 @@ public sealed class SubtitleQueue : BackgroundService
 
     /// <summary>How many videos wait.</summary>
     internal int PendingCount => _pending.Count;
+
+    /// <summary>How many videos of a scan or re-check still wait.</summary>
+    internal int ReportPending => _pending.Values.Count(p => p.Report);
+
+    /// <summary>The report the scans and re-checks fill.</summary>
+    internal ReportStore Report => _report;
+
+    /// <summary>Whether a library scan is running, and how many of its videos still wait.</summary>
+    internal (bool Running, int Left) ScanProgress
+    {
+        get
+        {
+            lock (_scanLock)
+                return (_scan is not null, _pending.Values.Count(p => p.IsScan));
+        }
+    }
 
     /// <inheritdoc/>
     public override Task StartAsync(CancellationToken cancellationToken)
@@ -189,6 +220,7 @@ public sealed class SubtitleQueue : BackgroundService
             {
                 existing.DueAt = due;
                 existing.IsScan = false;
+                existing.Report = false;
                 return existing;
             });
     }
@@ -229,12 +261,13 @@ public sealed class SubtitleQueue : BackgroundService
             var queued = 0;
             foreach (var id in _allVideoIDs())
             {
-                if (_pending.TryAdd(id, new Pending { DueAt = now, IsScan = true }))
+                if (_pending.TryAdd(id, new Pending { DueAt = now, IsScan = true, Report = true }))
                     queued++;
             }
 
             _scan = new ScanTally { Total = queued };
             var dryRun = _config().DryRun;
+            _report.Start(queued, dryRun);
             _logger.LogInformation("Library scan started: {Count} videos queued{DryRun}.", queued, dryRun ? " (dry run)" : string.Empty);
             return (queued, dryRun);
         }
@@ -255,7 +288,11 @@ public sealed class SubtitleQueue : BackgroundService
             }
 
             if (_scan is not null)
+            {
                 LogScanSummary("stopped");
+                _report.Finish(stopped: true);
+            }
+
             _scan = null;
             return dropped;
         }
@@ -279,11 +316,41 @@ public sealed class SubtitleQueue : BackgroundService
             if (next is not { } item || !_pending.TryRemove(item))
             {
                 FinishScanIfDone();
+                _report.Flush();
                 return;
             }
 
             await HandleAsync(item.Key, item.Value, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Queues the videos of one series now, following the saved dry-run
+    /// setting (also when automatic handling is off). Its rows in the report
+    /// are replaced as its videos are handled. Answers how many were queued
+    /// and whether dry run is on.
+    /// </summary>
+    internal (int Queued, bool DryRun) QueueSeries(int anidbAnimeID)
+    {
+        var ids = _seriesVideoIDs(anidbAnimeID).Distinct().ToList();
+        _report.ForgetSeries(anidbAnimeID);
+        var now = _time.GetUtcNow();
+        foreach (var id in ids)
+        {
+            _pending.AddOrUpdate(
+                id,
+                _ => new Pending { DueAt = now, Report = true },
+                (_, existing) =>
+                {
+                    existing.DueAt = now;
+                    existing.Report = true;
+                    return existing;
+                });
+        }
+
+        var dryRun = _config().DryRun;
+        _logger.LogInformation("Re-checking AniDB {AnidbID}: {Count} videos queued{DryRun}.", anidbAnimeID, ids.Count, dryRun ? " (dry run)" : string.Empty);
+        return (ids.Count, dryRun);
     }
 
     private async Task HandleAsync(int videoID, Pending pending, CancellationToken cancellationToken)
@@ -301,7 +368,7 @@ public sealed class SubtitleQueue : BackgroundService
 
         if (described is null)
         {
-            Count(pending, Outcome.Skipped);
+            Count(videoID, pending, null, new(Outcome.Skipped, "Shoko no longer has the video", Skip: SkipReason.Other));
             return;
         }
 
@@ -311,11 +378,11 @@ public sealed class SubtitleQueue : BackgroundService
                 if (pending.Attempts + 1 < MaxLinkAttempts)
                     Retry(videoID, pending, LinkRetryDelay);
                 else
-                    Count(pending, Outcome.Skipped);
+                    Count(videoID, pending, described, new(Outcome.Skipped, described.Reason, Skip: described.Skip ?? SkipReason.NotLinked));
                 return;
             case DescribeStatus.Unsupported:
                 _logger.LogDebug("Skipping video {VideoID}: {Reason}.", videoID, described.Reason);
-                Count(pending, Outcome.Skipped);
+                Count(videoID, pending, described, new(Outcome.Skipped, described.Reason, Skip: described.Skip ?? SkipReason.Other));
                 return;
         }
 
@@ -323,6 +390,11 @@ public sealed class SubtitleQueue : BackgroundService
         var result = await _service.ProcessAsync(job, ignoreRelocation: pending.Attempts >= RelocationWaitAttempts, cancellationToken).ConfigureAwait(false);
         switch (result.Outcome)
         {
+            case Outcome.Retry when pending.Report:
+                // A scan or re-check does not wait for Shoko's move: the move event queues the video again.
+                _logger.LogDebug("Video {VideoID} waits: {Reason}.", videoID, result.Message);
+                Count(videoID, pending, described, result with { Outcome = Outcome.Skipped, Skip = result.Skip ?? SkipReason.Waiting });
+                return;
             case Outcome.Retry:
                 var config = _config();
                 Retry(videoID, pending, TimeSpan.FromSeconds(Math.Max(300, config.SettleSeconds)));
@@ -342,7 +414,7 @@ public sealed class SubtitleQueue : BackgroundService
                 break;
         }
 
-        Count(pending, result.Outcome);
+        Count(videoID, pending, described, result);
     }
 
     private void Retry(int videoID, Pending pending, TimeSpan delay)
@@ -353,15 +425,46 @@ public sealed class SubtitleQueue : BackgroundService
         _pending.TryAdd(videoID, pending);
     }
 
-    private void Count(Pending pending, Outcome outcome)
+    private void Count(int videoID, Pending pending, DescribeResult? described, ProcessResult result)
     {
+        if (pending.Report)
+        {
+            try
+            {
+                _report.Record(new ReportItem
+                {
+                    VideoID = videoID,
+                    AnidbAnimeID = described?.AnidbAnimeID ?? 0,
+                    Title = described?.Title ?? string.Empty,
+                    Episode = described?.Episode ?? string.Empty,
+                    Status = result.Outcome switch
+                    {
+                        Outcome.Written => ReportStatus.Written,
+                        Outcome.DryRun => ReportStatus.WouldWrite,
+                        Outcome.NotFound => ReportStatus.NotFound,
+                        Outcome.Failed => ReportStatus.Failed,
+                        _ when result.Skip is SkipReason.HasJapanese => ReportStatus.HasJapanese,
+                        _ => ReportStatus.Skipped,
+                    },
+                    Skip = result.Outcome is Outcome.Skipped or Outcome.Retry && result.Skip is not SkipReason.HasJapanese ? result.Skip ?? SkipReason.Other : null,
+                    Reason = result.Message,
+                    File = result.File,
+                    At = _time.GetUtcNow(),
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Unable to add video {VideoID} to the report.", videoID);
+            }
+        }
+
         if (!pending.IsScan)
             return;
         lock (_scanLock)
         {
             if (_scan is not { } scan)
                 return;
-            switch (outcome)
+            switch (result.Outcome)
             {
                 case Outcome.Written: scan.Written++; break;
                 case Outcome.DryRun: scan.DryRun++; break;
@@ -379,6 +482,7 @@ public sealed class SubtitleQueue : BackgroundService
             if (_scan is null || _pending.Values.Any(p => p.IsScan))
                 return;
             LogScanSummary("finished");
+            _report.Finish(stopped: false);
             _scan = null;
         }
     }

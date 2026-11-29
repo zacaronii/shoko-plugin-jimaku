@@ -94,6 +94,13 @@ public partial class Plugin : IPlugin<JimakuConfiguration>, IPluginServiceRegist
             );
         });
 
+        serviceCollection.AddSingleton(provider =>
+        {
+            var paths = provider.GetRequiredService<PluginPaths<Plugin>>();
+            return new ReportStore(paths.GetDatabaseFile("last-scan.json"), TimeProvider.System, provider.GetRequiredService<ILogger<ReportStore>>());
+        });
+        serviceCollection.AddSingleton<ILibraryLookup, ShokoLibraryLookup>();
+        serviceCollection.AddSingleton<ReportService>();
         serviceCollection.AddSingleton<SubtitleQueue>();
         serviceCollection.AddHostedService(provider => provider.GetRequiredService<SubtitleQueue>());
     }

@@ -53,4 +53,12 @@ public class AdapterTests
     [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.VHS, null)]
     public void ReleaseSource_InThePickersTerms(Shoko.Abstractions.Video.Enums.ReleaseSource source, string? expected)
         => Assert.Equal(expected, ShokoAdapter.SourceOf(source));
+
+    [Theory]
+    [InlineData(EpisodeType.Episode, 3, "3")]
+    [InlineData(EpisodeType.Special, 1, "S1")]
+    [InlineData(EpisodeType.Credits, 2, "C2")]
+    [InlineData(EpisodeType.Trailer, 1, "T1")]
+    public void EpisodeLabel_UsesAniDBsLetters(EpisodeType type, int number, string expected)
+        => Assert.Equal(expected, ShokoAdapter.EpisodeLabel(type, number));
 }

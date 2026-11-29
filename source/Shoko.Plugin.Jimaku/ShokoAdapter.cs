@@ -64,7 +64,11 @@ public enum DescribeStatus
 /// <param name="Status">Whether it can be handled.</param>
 /// <param name="Job">What is needed to handle it, when it can be.</param>
 /// <param name="Reason">Why not, for the log.</param>
-public sealed record DescribeResult(DescribeStatus Status, VideoJob? Job, string Reason);
+/// <param name="Skip">Why not, a <see cref="SkipReason"/> value, for the report.</param>
+/// <param name="AnidbAnimeID">The series, when known, for the report (also when it cannot be handled).</param>
+/// <param name="Title">The series title, when known.</param>
+/// <param name="Episode">The episode as the report shows it ("3", "S1", "1-2"), when known.</param>
+public sealed record DescribeResult(DescribeStatus Status, VideoJob? Job, string Reason, string? Skip = null, int AnidbAnimeID = 0, string? Title = null, string? Episode = null);
 
 /// <summary>
 /// Reads what the plugin needs out of Shoko.
@@ -81,18 +85,27 @@ public static class ShokoAdapter
     /// </summary>
     public static DescribeResult Describe(IVideo video)
     {
-        if (video.IsIgnored)
-            return new(DescribeStatus.Unsupported, null, "the video is ignored");
-
         var episodes = video.Episodes;
+        var first = episodes.Count > 0 ? episodes[0] : null;
+        var anidb = first?.Series.AnidbAnimeID ?? 0;
+        var title = first is null ? null : TitleOf(first.Series);
+        var label = episodes.Count switch
+        {
+            0 => null,
+            1 => EpisodeLabel(first!.Type, first.EpisodeNumber),
+            _ => $"{EpisodeLabel(first!.Type, first.EpisodeNumber)}-{EpisodeLabel(episodes[^1].Type, episodes[^1].EpisodeNumber)}",
+        };
+        if (video.IsIgnored)
+            return new(DescribeStatus.Unsupported, null, "the video is ignored", SkipReason.Other, anidb, title, label);
+
         if (episodes.Count is 0)
-            return new(DescribeStatus.NotLinkedYet, null, "the video is not linked to an episode yet");
+            return new(DescribeStatus.NotLinkedYet, null, "the video is not linked to an episode yet", SkipReason.NotLinked);
         if (episodes.Count > 1)
-            return new(DescribeStatus.Unsupported, null, $"the video holds {episodes.Count} episodes");
+            return new(DescribeStatus.Unsupported, null, $"the video holds {episodes.Count} episodes", SkipReason.MultiEpisode, anidb, title, label);
 
         var episode = episodes[0];
         if (episode.Type is not EpisodeType.Episode)
-            return new(DescribeStatus.Unsupported, null, $"episode {episode.EpisodeNumber} is a {episode.Type}, not a regular episode");
+            return new(DescribeStatus.Unsupported, null, $"episode {episode.EpisodeNumber} is a {episode.Type}, not a regular episode", SkipReason.Special, anidb, title, label);
 
         var series = episode.Series;
         var locations = video.Files
@@ -100,7 +113,7 @@ public static class ShokoAdapter
             .Select(f => new VideoLocation(f.Path, f.ManagedFolder.DropFolderType == DropFolderType.Source))
             .ToList();
         if (locations.Count is 0)
-            return new(DescribeStatus.Unsupported, null, "the video has no file that can be reached");
+            return new(DescribeStatus.Unsupported, null, "the video has no file that can be reached", SkipReason.Other, anidb, title, label);
 
         var group = video.ReleaseInfo?.Group is { } releaseGroup
             ? new[] { releaseGroup.Name, releaseGroup.ShortName }.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList()
@@ -108,7 +121,7 @@ public static class ShokoAdapter
 
         return new(DescribeStatus.Ready, new VideoJob(
             video.LocalID,
-            string.IsNullOrWhiteSpace(series.Title) ? $"AniDB {series.AnidbAnimeID}" : series.Title,
+            TitleOf(series),
             series.AnidbAnimeID,
             episode.EpisodeNumber,
             GetLinkedAnilistIDs(series),
@@ -116,8 +129,26 @@ public static class ShokoAdapter
             HasEmbeddedJapanese(video.MediaInfo),
             group,
             SourceOf(video.ReleaseInfo?.Source) ?? SubtitlePicker.SourceOf(locations[0].Path)
-        ), string.Empty);
+        ), string.Empty, null, anidb, title, label);
     }
+
+    /// <summary>The series title, or "AniDB n" when it has none.</summary>
+    public static string TitleOf(IShokoSeries series)
+        => string.IsNullOrWhiteSpace(series.Title) ? $"AniDB {series.AnidbAnimeID}" : series.Title;
+
+    /// <summary>
+    /// The episode as the report shows it: the number for a regular episode,
+    /// AniDB's letter and the number for the others (S1 for a special).
+    /// </summary>
+    public static string EpisodeLabel(EpisodeType type, int number) => type switch
+    {
+        EpisodeType.Episode => number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        EpisodeType.Special => $"S{number}",
+        EpisodeType.Credits => $"C{number}",
+        EpisodeType.Trailer => $"T{number}",
+        EpisodeType.Parody => $"P{number}",
+        _ => $"O{number}",
+    };
 
     /// <summary>
     /// The source Shoko's release info gives, in the picker's terms.
@@ -160,6 +191,37 @@ public static class ShokoAdapter
             .OrderBy(link => link.Ordering)
             .Select(link => link.ProviderID!.TryGetNumericID<int>(out var id) ? id : 0)
             .Where(id => id > 0)
+            .Distinct()];
+    }
+}
+
+/// <summary>
+/// The report's view of Shoko's library.
+/// </summary>
+public sealed class ShokoLibraryLookup(Shoko.Abstractions.Video.Services.IVideoService videos, Shoko.Abstractions.Metadata.Services.IMetadataService metadata) : ILibraryLookup
+{
+    /// <inheritdoc/>
+    public VideoSeries? SeriesOfVideo(int videoID)
+    {
+        if (videos.GetVideoByID(videoID) is not { } video)
+            return null;
+        var described = ShokoAdapter.Describe(video);
+        return described.AnidbAnimeID > 0 ? new(described.AnidbAnimeID, described.Title ?? $"AniDB {described.AnidbAnimeID}", described.Episode ?? string.Empty) : null;
+    }
+
+    /// <inheritdoc/>
+    public string? SeriesTitle(int anidbAnimeID)
+        => anidbAnimeID > 0 && metadata.GetShokoSeriesByAnidbID(anidbAnimeID) is { } series ? ShokoAdapter.TitleOf(series) : null;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<int> SeriesVideoIDs(int anidbAnimeID)
+    {
+        if (anidbAnimeID <= 0 || metadata.GetShokoSeriesByAnidbID(anidbAnimeID) is not { } series)
+            return [];
+        return [.. series.Episodes
+            .SelectMany(e => e.Videos)
+            .Where(v => v.IsRecognized && !v.IsIgnored)
+            .Select(v => v.LocalID)
             .Distinct()];
     }
 }

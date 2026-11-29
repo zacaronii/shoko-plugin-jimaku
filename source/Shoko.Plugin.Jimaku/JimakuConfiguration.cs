@@ -61,6 +61,12 @@ public class JimakuConfiguration : IPluginConfiguration
     public bool UseArchives { get; set; } = true;
 
     /// <summary>
+    /// AniDB anime IDs never to fetch for.
+    /// </summary>
+    [Display(Name = "Never fetch for these series", Description = "AniDB anime IDs. Their videos are skipped with the reason \"excluded\". Easiest to change from the plugin's page.")]
+    public List<int> ExcludedSeries { get; set; } = [];
+
+    /// <summary>
     /// The language tag put in the sidecar name.
     /// </summary>
     [Display(Name = "Language tag", Description = "Goes between the video's name and the extension: video.ja.ass. Jellyfin and Shokofin read ja, jpn or jp as Japanese.")]

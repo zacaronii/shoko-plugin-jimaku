@@ -42,7 +42,39 @@ public enum Outcome
 /// </summary>
 /// <param name="Outcome">How it ended.</param>
 /// <param name="Message">What happened.</param>
-public sealed record ProcessResult(Outcome Outcome, string Message);
+/// <param name="File">The Jimaku file used or that would be used (with the archive's entry, when one was opened).</param>
+/// <param name="Skip">Why it was skipped, a <see cref="SkipReason"/> value, for the report.</param>
+public sealed record ProcessResult(Outcome Outcome, string Message, string? File = null, string? Skip = null);
+
+/// <summary>
+/// Why a video was skipped, as the report counts it.
+/// </summary>
+public static class SkipReason
+{
+    /// <summary>The video already has a Japanese subtitle beside it.</summary>
+    public const string HasJapanese = "has-japanese";
+
+    /// <summary>A special, credits, trailer or other non-regular episode.</summary>
+    public const string Special = "special";
+
+    /// <summary>The video holds more than one episode.</summary>
+    public const string MultiEpisode = "multi-episode";
+
+    /// <summary>The file has an embedded Japanese text track.</summary>
+    public const string Embedded = "embedded";
+
+    /// <summary>The file still sits in a drop source folder.</summary>
+    public const string Waiting = "waiting";
+
+    /// <summary>The series is on the never-fetch list.</summary>
+    public const string Excluded = "excluded";
+
+    /// <summary>The video is not linked to an episode.</summary>
+    public const string NotLinked = "not-linked";
+
+    /// <summary>Anything else (no API key, ignored, no reachable file, deleted by you).</summary>
+    public const string Other = "other";
+}
 
 /// <summary>
 /// Finds and writes the Japanese subtitle of one video: checks it needs one,
@@ -133,27 +165,32 @@ public sealed class SubtitleService
     private async Task<ProcessResult> ProcessCore(VideoJob job, bool ignoreRelocation, CancellationToken cancellationToken)
     {
         var config = _config();
+        if (config.ExcludedSeries?.Contains(job.AnidbAnimeID) is true)
+            return new(Outcome.Skipped, "the series is on the never-fetch list", Skip: SkipReason.Excluded);
+
         var key = config.ApiKey?.Trim();
         if (string.IsNullOrEmpty(key))
         {
             if (!_warnedNoKey)
                 _logger.LogInformation("No Jimaku API key is set; no subtitles are fetched. Set one in the plugin's settings.");
             _warnedNoKey = true;
-            return new(Outcome.Skipped, "no API key");
+            return new(Outcome.Skipped, "no API key", Skip: SkipReason.Other);
         }
 
         if (key == _refusedKey)
-            return new(Outcome.Skipped, "Jimaku refused this API key earlier");
+            return new(Outcome.Skipped, "Jimaku refused this API key earlier", Skip: SkipReason.Other);
 
         if (config.SkipIfEmbeddedJapanese && job.HasEmbeddedJapanese)
-            return new(Outcome.Skipped, "the file has an embedded Japanese track");
+            return new(Outcome.Skipped, "the file has an embedded Japanese track", Skip: SkipReason.Embedded);
 
         var needing = new List<VideoLocation>();
+        var hasJapanese = false;
         foreach (var location in job.Locations)
         {
             if (Sidecars.FindJapaneseSidecar(location.Path) is { } existing)
             {
                 _logger.LogDebug("{Video} already has the Japanese subtitle {Existing}.", location.Path, existing);
+                hasJapanese = true;
                 continue;
             }
 
@@ -167,10 +204,12 @@ public sealed class SubtitleService
         }
 
         if (needing.Count is 0)
-            return new(Outcome.Skipped, "every file already has a Japanese subtitle");
+            return hasJapanese
+                ? new(Outcome.Skipped, "every file already has a Japanese subtitle", Skip: SkipReason.HasJapanese)
+                : new(Outcome.Skipped, "the subtitle written earlier was deleted, so it is not fetched again", Skip: SkipReason.Other);
 
         if (!ignoreRelocation && needing.Any(l => l.AwaitingRelocation))
-            return new(Outcome.Retry, "the file is still in a drop source folder, waiting for Shoko to move it");
+            return new(Outcome.Retry, "the file is still in a drop source folder, waiting for Shoko to move it", Skip: SkipReason.Waiting);
 
         // The AniList entry and episode.
         var mapped = await _mappings.GetAsync(job.AnidbAnimeID, cancellationToken).ConfigureAwait(false);
@@ -228,7 +267,7 @@ public sealed class SubtitleService
                     file.Name, entry.ID, entry.Name, description, targetPath);
             }
 
-            return new(Outcome.DryRun, $"would write {file.Name}");
+            return new(Outcome.DryRun, $"would write {file.Name}", file.Name);
         }
 
         byte[] content;
@@ -272,15 +311,19 @@ public sealed class SubtitleService
                 JimakuFileName = file.Name,
                 ArchiveEntry = archiveEntry,
                 WrittenAt = _time.GetUtcNow(),
+                AnidbAnimeID = job.AnidbAnimeID,
+                SeriesTitle = job.Title,
+                EpisodeNumber = job.EpisodeNumber,
             });
             written++;
             _logger.LogInformation("Wrote {Target} from Jimaku entry {EntryID} ({Entry}), file {File}{Inner}, for {Description}.",
                 targetPath, entry.ID, entry.Name, file.Name, archiveEntry is null ? string.Empty : $" ({archiveEntry})", description);
         }
 
+        var used = archiveEntry is null ? file.Name : $"{file.Name} › {archiveEntry}";
         return written > 0
-            ? new(Outcome.Written, $"wrote {written} subtitle file(s)")
-            : new(Outcome.Skipped, "a file was already at every target");
+            ? new(Outcome.Written, $"wrote {written} subtitle file(s)", used)
+            : new(Outcome.Skipped, "a file was already at every target", Skip: SkipReason.HasJapanese);
     }
 
     /// <summary>
