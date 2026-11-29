@@ -108,6 +108,34 @@ public class MappingTests
     }
 
     [Fact]
+    public async Task Store_OversizedDownload_IsStopped_AndTheOldFileKept()
+    {
+        var folder = Directory.CreateTempSubdirectory("jimaku-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "mappings.json");
+            await File.WriteAllTextAsync(file, Sample, TestContext.Current.CancellationToken);
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-30));
+
+            // Valid JSON, but past the cap: padded with whitespace, sent without a length.
+            var body = new PaddedJson("""{ "anidb:99:R": { "anilist:999": { "1": "1" } }""", "}", MappingStore.MaxDownloadBytes + 1);
+            var factory = new Mock<IHttpClientFactory>();
+            factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(new LambdaHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) })));
+
+            var store = new MappingStore(factory.Object, () => new JimakuConfiguration(), file, TimeProvider.System, NullLogger.Instance);
+
+            Assert.Equal([new MappingTarget(100, 1, 28, 1)], await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Empty(await store.GetAsync(99, TestContext.Current.CancellationToken));
+            Assert.InRange(body.Served, 1, MappingStore.MaxDownloadBytes + 81920);
+            Assert.Equal(Sample, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Store_FailedDownload_KeepsTheOldFile_AndNeverThrows()
     {
         var folder = Directory.CreateTempSubdirectory("jimaku-test");
@@ -130,6 +158,50 @@ public class MappingTests
             folder.Delete(recursive: true);
         }
     }
+}
+
+/// <summary>A JSON document made of a head, any number of spaces and a tail, produced as it is read.</summary>
+internal sealed class PaddedJson(string head, string tail, long length) : Stream
+{
+    private readonly byte[] _head = System.Text.Encoding.UTF8.GetBytes(head);
+
+    private readonly byte[] _tail = System.Text.Encoding.UTF8.GetBytes(tail);
+
+    public long Served { get; private set; }
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        var n = 0;
+        while (n < count && Served < length)
+        {
+            var tailStart = length - _tail.Length;
+            buffer[offset + n] = Served < _head.Length ? _head[Served] : Served >= tailStart ? _tail[Served - tailStart] : (byte)' ';
+            n++;
+            Served++;
+        }
+
+        return n;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }
 
 internal sealed class LambdaHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler

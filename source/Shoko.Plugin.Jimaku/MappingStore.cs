@@ -34,6 +34,12 @@ public sealed class MappingStore : IMappingSource
     /// </summary>
     public const string HttpClientName = "jimaku-mappings";
 
+    /// <summary>
+    /// The largest mappings file accepted: 64 MB (the file is a few MB). A
+    /// larger download is stopped and the cached copy kept.
+    /// </summary>
+    public const long MaxDownloadBytes = 64L * 1024 * 1024;
+
     private static readonly TimeSpan FailedDownloadBackoff = TimeSpan.FromMinutes(30);
 
     private readonly IHttpClientFactory _httpClients;
@@ -152,8 +158,28 @@ public sealed class MappingStore : IMappingSource
                 return false;
             }
 
+            if (response.Content.Headers.ContentLength is { } length && length > MaxDownloadBytes)
+            {
+                _logger.LogWarning("The AniList mappings are {Length} bytes, more than the {Max} allowed; the cached copy is kept.", length, MaxDownloadBytes);
+                return false;
+            }
+
             await using (var target = File.Create(temp))
-                await response.Content.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+            {
+                await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                var chunk = new byte[81920];
+                int read;
+                while ((read = await source.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    if (target.Length + read > MaxDownloadBytes)
+                    {
+                        _logger.LogWarning("The AniList mappings are more than the {Max} bytes allowed; the cached copy is kept.", MaxDownloadBytes);
+                        return false;
+                    }
+
+                    await target.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                }
+            }
 
             // Check it parses before it replaces the cached copy.
             await using (var check = File.OpenRead(temp))
