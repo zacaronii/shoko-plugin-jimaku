@@ -208,6 +208,19 @@ public class ServiceTests
     }
 
     [Fact]
+    public async Task Archive_WithADuplicateEntryName_UsesTheFirst()
+    {
+        var zip = Subs.Zip(("Show/Test Show - 05.ass", Subs.Ass("first")), ("Show/Test Show - 05.ass", Subs.Ass("second")), ("Show/Test Show - 06.ass", Subs.Ass("six")));
+        using var h = WithShow(("[G] Test Show - 01-12 [BD].zip", zip));
+        var video = h.Library.Video("Test Show - 05.mkv");
+
+        var result = await h.Run(Harness.Job(video, episode: 5));
+
+        Assert.Equal(Outcome.Written, result.Outcome);
+        Assert.Equal(Subs.Ass("first"), File.ReadAllBytes(Sidecars.TargetPath(video, "ja", "ass")));
+    }
+
+    [Fact]
     public async Task SingleFile_BeatsArchive()
     {
         using var h = WithShow(("[G] Test Show - 01-12.zip", Subs.Zip(("Test Show - 05.ass", Subs.Ass("zip")))), ("Test Show - 05.srt", Subs.Srt("single")));

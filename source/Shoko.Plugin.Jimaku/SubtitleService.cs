@@ -402,9 +402,10 @@ public sealed class SubtitleService
     internal static (string Entry, byte[] Content)? ExtractFromZip(Stream archive, PickRequest request)
     {
         using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
-        var entries = zip.Entries
-            .Where(e => !string.IsNullOrEmpty(e.Name) && e.Length > 0 && e.Length <= MaxSubtitleBytes)
-            .ToDictionary(e => e.FullName, StringComparer.Ordinal);
+        // A ZIP may hold the same name twice; the first entry of a name is used.
+        var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+        foreach (var e in zip.Entries.Where(e => !string.IsNullOrEmpty(e.Name) && e.Length > 0 && e.Length <= MaxSubtitleBytes))
+            entries.TryAdd(e.FullName, e);
         var picks = SubtitlePicker.PickArchiveEntries([.. entries.Keys], request);
         if (picks is not [var best, ..])
             return null;
