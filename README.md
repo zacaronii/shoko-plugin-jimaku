@@ -124,6 +124,12 @@ The list is `written-subtitles.json` in the plugin's database folder.
 
 ## Setting it up
 
+**Shoko needs write access to your media folders.** Subtitles are written
+next to the videos, in the same folders, so the user Shoko runs as must be
+able to create files there. In Docker, the media folders must not be
+mounted read-only (`:ro`) into Shoko's container. Without write access the
+plugin logs a failure for each file and writes nothing.
+
 1. **A Jimaku account and API key.** Register at <https://jimaku.cc> (free;
    no e-mail needed), open your account page and generate an API key.
 2. In the Web UI, open the plugin's page (**Jimaku settings**, see below),
@@ -246,12 +252,28 @@ every file is written to a temporary folder.
 
 ## Installing
 
-1. Stop Shoko.
-2. Copy the contents of `out/linux-x64/` into Shoko's data folder, under
+### Manually
+
+1. Build it (see *Building*).
+2. Stop Shoko.
+3. Copy the contents of `out/linux-x64/` into Shoko's data folder, under
    `plugins/Jimaku/`. For the Docker image, this is
    `/home/shoko/.shoko/Shoko.CLI/plugins/Jimaku/`.
-3. Start Shoko. The log lists `Initialized plugin "Jimaku Subtitles"`.
-4. Set the API key as above. Dry run stays on until you turn it off.
+4. Start Shoko. The log lists `Initialized plugin "Jimaku Subtitles"`.
+
+### Then
+
+1. Check that Shoko can write to your media folders (see *Setting it up*).
+2. Set the API key as above. Dry run stays on until you turn it off.
+
+## Changes
+
+- **0.2.1**: a partial settings save no longer turns the plugin off or
+  resets the switches it does not name; a ZIP holding the same file name
+  twice no longer fails the episode (the first is used); the mappings
+  download is capped at 64 MB (the cached copy is kept); the page no longer
+  suggests putting the API key in the address.
+- **0.2.0**: the report, per-show control, all settings on the page.
 
 ## License
 
