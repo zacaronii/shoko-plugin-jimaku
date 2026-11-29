@@ -10,6 +10,47 @@ files when Shoko moves a video, and can delete them all again. **Dry run is
 on** until you turn it off: the log then says which file it would write,
 and where, without downloading anything.
 
+> **Early release.** This plugin is new. It starts off and in dry run: with
+> **Enabled** off it handles no new files, and with **Dry run** on a scan only
+> reports what it would write. Run **Scan whole library** in dry run and check
+> the **Report** before you turn dry run off. Issues are welcome on
+> [GitHub](https://github.com/zacaronii/shoko-plugin-jimaku/issues).
+
+## Installing
+
+### From Shoko's plugin repositories
+
+1. In Shoko's Web UI, open **Settings → Plugin Management → Repositories**
+   and add:
+
+   ```
+   https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/metadata/manifest.json
+   ```
+
+2. Browse the plugins, find **Jimaku Subtitles** and install it. New releases are
+   offered there as updates.
+3. Restart Shoko. The log lists `Initialized plugin "Jimaku Subtitles"`.
+
+### By hand
+
+1. Download `Jimaku-v<version>-any.zip` from the
+   [releases](https://github.com/zacaronii/shoko-plugin-jimaku/releases), or build the
+   plugin (see [Building](#building)).
+2. Stop Shoko.
+3. Unzip the release, or copy the contents of `out/linux-x64/`, into Shoko's
+   data folder under `plugins/Jimaku/`. For the Docker image, this is
+   `/home/shoko/.shoko/Shoko.CLI/plugins/Jimaku/`.
+4. Start Shoko. The log lists `Initialized plugin "Jimaku Subtitles"`.
+
+### Then
+
+1. Check that Shoko can write to your media folders.
+2. Set the Jimaku API key on the plugin's page, and turn **Enabled** on when
+   you want new files handled.
+
+Both are described in [Setting it up](#setting-it-up). Dry run stays on until
+you turn it off.
+
 ## What it does
 
 When Shoko recognises a file (a release is saved for it) or moves it, the
@@ -250,22 +291,6 @@ host paths.
 The tests never contact Jimaku. A fake HTTP handler stands in for it, and
 every file is written to a temporary folder.
 
-## Installing
-
-### Manually
-
-1. Build it (see *Building*).
-2. Stop Shoko.
-3. Copy the contents of `out/linux-x64/` into Shoko's data folder, under
-   `plugins/Jimaku/`. For the Docker image, this is
-   `/home/shoko/.shoko/Shoko.CLI/plugins/Jimaku/`.
-4. Start Shoko. The log lists `Initialized plugin "Jimaku Subtitles"`.
-
-### Then
-
-1. Check that Shoko can write to your media folders (see *Setting it up*).
-2. Set the API key as above. Dry run stays on until you turn it off.
-
 ## Changes
 
 - **0.2.1**: a partial settings save no longer turns the plugin off or
@@ -276,6 +301,38 @@ every file is written to a temporary folder.
   the plugin off (as the other plugins do); an existing install keeps its
   saved setting.
 - **0.2.0**: the report, per-show control, all settings on the page.
+
+## Releasing
+
+Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It checks
+that the tag matches `<Version>` in `Directory.Build.props` and is on `main`,
+builds and tests, packs the plugin with `shoko-build` (pinned in
+`.config/dotnet-tools.json`), creates the GitHub release with the zip, and
+writes the release entry (download URL, sha256 checksum, sizes) into
+`manifest.json` on the `metadata` branch, the repository URL above. The
+`manifest.json` on `main` is only a stub; the workflow never commits to
+`main`. The release notes are the annotated tag's message, else the version's entry under "Changes" in this README.
+
+```sh
+git tag -a v1.2.3 -m "What changed"   # after bumping <Version> and merging
+git push origin v1.2.3
+```
+
+The `metadata` branch is seeded once by hand, with the plugin's identity
+and no releases; the workflow stops before building if it is missing.
+
+To try the packaging without publishing anything (.NET 10 SDK):
+
+```sh
+dotnet tool restore
+mkdir -p out/proof && cp manifest.json out/proof/
+cd source/Shoko.Plugin.Jimaku
+dotnet shoko-build -c Release --channel Stable \
+  --tag "v$(dotnet msbuild -getProperty:Version -nologo)" \
+  --manifest ../../out/proof/manifest.json \
+  --output '../../out/proof/Jimaku-{tag}-{runtime}.zip' \
+  --url 'https://example.invalid/{tag}/Jimaku-{tag}-{runtime}.zip'
+```
 
 ## License
 
