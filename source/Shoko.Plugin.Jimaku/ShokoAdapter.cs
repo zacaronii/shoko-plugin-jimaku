@@ -30,6 +30,7 @@ public sealed record VideoLocation(string Path, bool AwaitingRelocation);
 /// <param name="Locations">Where the video's files are.</param>
 /// <param name="HasEmbeddedJapanese">Shoko's media info shows a Japanese text track inside the file.</param>
 /// <param name="ReleaseGroup">The release group's names, when known.</param>
+/// <param name="Source">Where the video was ripped from (<see cref="SubtitlePicker.SourceOf"/>'s values), when known.</param>
 public sealed record VideoJob(
     int VideoID,
     string Title,
@@ -38,7 +39,8 @@ public sealed record VideoJob(
     IReadOnlyList<int> LinkedAnilistIDs,
     IReadOnlyList<VideoLocation> Locations,
     bool HasEmbeddedJapanese,
-    IReadOnlyList<string> ReleaseGroup
+    IReadOnlyList<string> ReleaseGroup,
+    string? Source = null
 );
 
 /// <summary>
@@ -112,9 +114,22 @@ public static class ShokoAdapter
             GetLinkedAnilistIDs(series),
             locations,
             HasEmbeddedJapanese(video.MediaInfo),
-            group
+            group,
+            SourceOf(video.ReleaseInfo?.Source) ?? SubtitlePicker.SourceOf(locations[0].Path)
         ), string.Empty);
     }
+
+    /// <summary>
+    /// The source Shoko's release info gives, in the picker's terms.
+    /// </summary>
+    public static string? SourceOf(ReleaseSource? source) => source switch
+    {
+        ReleaseSource.BluRay => SubtitlePicker.BluRay,
+        ReleaseSource.DVD => SubtitlePicker.Dvd,
+        ReleaseSource.Web => SubtitlePicker.Web,
+        ReleaseSource.TV => SubtitlePicker.Tv,
+        _ => null,
+    };
 
     /// <summary>
     /// Whether the media info shows a Japanese text subtitle track inside the

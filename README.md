@@ -56,6 +56,15 @@ are ignored. A name with no clear number, a half episode (`12.5`), or an
 extra (`NCOP`, `NCED`, `OP 2`, `SP01`, `Preview`) gives no match rather than
 a guess.
 
+**Seasons.** A Japanese `第N話` (or `第N回`) is the absolute number and wins
+over an `SxxEyy` in the same name: `Title.S12E33.第275話.srt` is episode 275.
+An `SxxEyy` number counts within its season. Season 1 (`S01E07`) is matched
+as it is. A later season is matched only when every season-numbered file of
+the entry is of that one season (a "Season 2" entry whose files are all
+`S02Eyy`); in a long-running entry with files of several seasons,
+`S12E33` says nothing about the absolute episode, so it is passed over.
+`S00Eyy` (specials) is never matched.
+
 From the files for the episode, the plugin prefers, in this order:
 
 1. **a single subtitle file over an archive**;
@@ -64,7 +73,11 @@ From the files for the episode, the plugin prefers, in this order:
    output come last;
 4. **retimed for your release**: a file starting with `[Group]` of the
    video's release group;
-5. **the newest** upload.
+5. **timed for your source**: when Shoko's release info (or else the video's
+   file name) says BD, DVD, web or TV, a file whose name says the same
+   (`[BD]`, `BluRay`, `DVD`, `WEB-DL`, `Netflix`, `[TV]`, …) comes first, a
+   file that says nothing next, a file for another source last;
+6. **the newest** upload.
 
 It looks for the AniList episode number first, and only when no file has it,
 for the AniDB number (some uploads number split seasons straight through).
@@ -74,8 +87,16 @@ matter.
 
 **Archives.** When there is no single file, a ZIP whose name gives a run
 holding the episode (or no number at all) is downloaded, and the episode's
-file is taken out of it by the same rules. 7z and RAR archives are never
-used. Archives can be turned off.
+file is taken out of it by the same rules (archives timed for your source
+first). 7z and RAR archives are never used. Archives can be turned off.
+
+A downloaded archive is kept in the plugin's cache folder (`archives/`), so
+the other episodes of a series are taken out of the same copy instead of
+downloading it again. A copy is known by the entry, file name, size and
+Jimaku's last-modified time, so a re-uploaded archive is downloaded anew.
+Copies expire after 7 days; past 1 GB in all, the least recently used are
+deleted. In dry run, the log says whether the archive would be downloaded
+or the cached copy used.
 
 Downloaded files are checked to look like a subtitle of their format
 (`[Script Info]` or `Dialogue:` for ASS, `-->` for SRT) before they are

@@ -43,4 +43,14 @@ public class AdapterTests
         Assert.False(ShokoAdapter.HasEmbeddedJapanese(Media(Stream(TitleLanguage.English, "en", "ASS"))));
         Assert.False(ShokoAdapter.HasEmbeddedJapanese(null));
     }
+
+    [Theory]
+    [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.BluRay, "bd")]
+    [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.DVD, "dvd")]
+    [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.Web, "web")]
+    [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.TV, "tv")]
+    [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.Unknown, null)]
+    [InlineData(Shoko.Abstractions.Video.Enums.ReleaseSource.VHS, null)]
+    public void ReleaseSource_InThePickersTerms(Shoko.Abstractions.Video.Enums.ReleaseSource source, string? expected)
+        => Assert.Equal(expected, ShokoAdapter.SourceOf(source));
 }

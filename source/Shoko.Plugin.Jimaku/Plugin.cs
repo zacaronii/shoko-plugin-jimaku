@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -80,13 +81,16 @@ public partial class Plugin : IPlugin<JimakuConfiguration>, IPluginServiceRegist
         serviceCollection.AddSingleton(provider =>
         {
             var config = provider.GetRequiredService<ConfigurationProvider<JimakuConfiguration>>();
+            var paths = provider.GetRequiredService<PluginPaths<Plugin>>();
             return new SubtitleService(
                 provider.GetRequiredService<JimakuClient>(),
                 provider.GetRequiredService<IMappingSource>(),
                 provider.GetRequiredService<SidecarRecords>(),
                 () => config.Load(),
                 TimeProvider.System,
-                provider.GetRequiredService<ILogger<SubtitleService>>()
+                provider.GetRequiredService<ILogger<SubtitleService>>(),
+                // A folder beside the mapping file in the plugin's cache folder.
+                new ArchiveCache(Path.Combine(Path.GetDirectoryName(paths.GetCacheFile("anibridge-mappings.json"))!, "archives"), TimeProvider.System)
             );
         });
 

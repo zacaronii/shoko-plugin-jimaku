@@ -303,4 +303,67 @@ public class ServiceTests
         Assert.Equal(JimakuClient.MaxAttempts, h.Jimaku.Requests.Count);
         Assert.Equal(["Test Show - 01.mkv"], h.Library.Files());
     }
+
+    private static Harness WithArchive()
+    {
+        var zip = Subs.Zip(("Show/Test Show - 01.ass", Subs.Ass("one")), ("Show/Test Show - 02.ass", Subs.Ass("two")), ("Show/Test Show - 03.ass", Subs.Ass("three")));
+        return WithShow(("[G] Test Show - 01-12 [TV].zip", zip));
+    }
+
+    [Fact]
+    public async Task Archive_IsDownloadedOnce_ForSeveralEpisodes()
+    {
+        using var h = WithArchive();
+        var one = h.Library.Video("Test Show - 01.mkv");
+        var two = h.Library.Video("Test Show - 02.mkv");
+
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(one, episode: 1))).Outcome);
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(two, episode: 2))).Outcome);
+
+        Assert.Equal(["[G] Test Show - 01-12 [TV].zip"], h.Jimaku.Downloads);
+        Assert.Equal(Subs.Ass("two"), File.ReadAllBytes(Sidecars.TargetPath(two, "ja", "ass")));
+    }
+
+    [Fact]
+    public async Task Archive_ChangedOnJimaku_IsDownloadedAgain()
+    {
+        using var h = WithArchive();
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(h.Library.Video("Test Show - 01.mkv"), episode: 1))).Outcome);
+
+        h.Jimaku.Modified["[G] Test Show - 01-12 [TV].zip"] = new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        h.Client.ClearCache();
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(h.Library.Video("Test Show - 02.mkv"), episode: 2))).Outcome);
+
+        Assert.Equal(2, h.Jimaku.Downloads.Count);
+    }
+
+    [Fact]
+    public async Task Archive_ExpiredCopy_IsDownloadedAgain()
+    {
+        using var h = WithArchive();
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(h.Library.Video("Test Show - 01.mkv"), episode: 1))).Outcome);
+
+        h.Time.Advance(TimeSpan.FromDays(8));
+        h.Client.ClearCache();
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(h.Library.Video("Test Show - 02.mkv"), episode: 2))).Outcome);
+
+        Assert.Equal(2, h.Jimaku.Downloads.Count);
+    }
+
+    [Fact]
+    public async Task DryRun_SaysWhetherTheArchiveIsCached()
+    {
+        using var h = WithArchive();
+        h.Config.DryRun = true;
+        Assert.Equal(Outcome.DryRun, (await h.Run(Harness.Job(h.Library.Video("Test Show - 01.mkv"), episode: 1))).Outcome);
+        Assert.Contains(h.Log.Lines, l => l.Message.Contains("Dry run: would download the archive [G] Test Show - 01-12 [TV].zip"));
+
+        h.Config.DryRun = false;
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(h.Library.Video("Test Show - 02.mkv"), episode: 2))).Outcome);
+
+        h.Config.DryRun = true;
+        Assert.Equal(Outcome.DryRun, (await h.Run(Harness.Job(h.Library.Video("Test Show - 03.mkv"), episode: 3))).Outcome);
+        Assert.Contains(h.Log.Lines, l => l.Message.Contains("Dry run: would use the cached copy of the archive [G] Test Show - 01-12 [TV].zip"));
+        Assert.Single(h.Jimaku.Downloads);
+    }
 }

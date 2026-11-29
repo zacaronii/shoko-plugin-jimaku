@@ -68,15 +68,24 @@ public sealed class SubtitleService
 
     private readonly ILogger _logger;
 
+    private readonly ArchiveCache? _archives;
+
+    // One archive download at a time, so two episodes of one archive never
+    // both download it: the second finds the first's copy.
+    private readonly SemaphoreSlim _archiveLock = new(1, 1);
+
     private string? _refusedKey;
 
     private bool _warnedNoKey;
 
     /// <summary>
-    /// Creates the service.
+    /// Creates the service. Downloaded archives are kept in
+    /// <paramref name="archives"/> for later episodes; without one, an
+    /// archive is downloaded for each episode.
     /// </summary>
-    public SubtitleService(IJimakuClient jimaku, IMappingSource mappings, SidecarRecords records, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger)
+    public SubtitleService(IJimakuClient jimaku, IMappingSource mappings, SidecarRecords records, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger, ArchiveCache? archives = null)
     {
+        _archives = archives;
         _jimaku = jimaku;
         _mappings = mappings;
         _records = records;
@@ -176,7 +185,7 @@ public sealed class SubtitleService
             return new(Outcome.NotFound, $"Jimaku has no entry for AniList {target.MediaID}");
 
         var episodes = anilistEpisode == job.EpisodeNumber ? new[] { anilistEpisode } : [anilistEpisode, job.EpisodeNumber];
-        var request = new PickRequest(episodes, config.Formats, job.ReleaseGroup, entry.Flags.Movie, config.UseArchives);
+        var request = new PickRequest(episodes, config.Formats, job.ReleaseGroup, entry.Flags.Movie, config.UseArchives, Source: job.Source);
         var files = await _jimaku.GetFilesAsync(entry.ID, null, cancellationToken).ConfigureAwait(false);
         (JimakuFile File, bool IsArchive)? choice = null;
         IReadOnlyList<JimakuFile> filtered = [];
@@ -204,15 +213,18 @@ public sealed class SubtitleService
         var description = $"{job.Title} episode {job.EpisodeNumber} (AniList {target.MediaID} episode {anilistEpisode})";
         if (config.DryRun)
         {
+            var cached = isArchive && _archives?.Contains(entry.ID, file) is true;
             foreach (var location in needing)
             {
                 var targetPath = isArchive
                     ? Sidecars.TargetPath(location.Path, config.Tag, "<ext>")
                     : Sidecars.TargetPath(location.Path, config.Tag, SubtitlePicker.Extension(file.Name));
                 _logger.LogInformation(
-                    isArchive
-                        ? "Dry run: would download the archive {File} from Jimaku entry {EntryID} ({Entry}), take {Description} out of it and write {Target}."
-                        : "Dry run: would download {File} from Jimaku entry {EntryID} ({Entry}) for {Description} and write {Target}.",
+                    !isArchive
+                        ? "Dry run: would download {File} from Jimaku entry {EntryID} ({Entry}) for {Description} and write {Target}."
+                        : cached
+                            ? "Dry run: would use the cached copy of the archive {File} from Jimaku entry {EntryID} ({Entry}), take {Description} out of it and write {Target}."
+                            : "Dry run: would download the archive {File} from Jimaku entry {EntryID} ({Entry}), take {Description} out of it and write {Target}.",
                     file.Name, entry.ID, entry.Name, description, targetPath);
             }
 
@@ -224,8 +236,7 @@ public sealed class SubtitleService
         string? archiveEntry = null;
         if (isArchive)
         {
-            var archive = await _jimaku.DownloadAsync(file, MaxArchiveBytes, cancellationToken).ConfigureAwait(false);
-            var extracted = ExtractFromZip(archive, request);
+            var extracted = await ExtractFromArchiveAsync(entry.ID, file, request, cancellationToken).ConfigureAwait(false);
             if (extracted is null)
                 return new(Outcome.NotFound, $"the archive {file.Name} holds no {string.Join('/', config.Formats)} file for episode {anilistEpisode}");
             (archiveEntry, content) = extracted.Value;
@@ -298,14 +309,56 @@ public sealed class SubtitleService
         return mapped;
     }
 
+    // The episode's entry of the archive: from the cached copy when one is
+    // kept, else downloaded (and kept for the next episodes).
+    private async Task<(string Entry, byte[] Content)?> ExtractFromArchiveAsync(long entryID, JimakuFile file, PickRequest request, CancellationToken cancellationToken)
+    {
+        if (_archives is null)
+        {
+            var bytes = await _jimaku.DownloadAsync(file, MaxArchiveBytes, cancellationToken).ConfigureAwait(false);
+            return ExtractFromZip(new MemoryStream(bytes, writable: false), request);
+        }
+
+        string path;
+        await _archiveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_archives.TryGet(entryID, file) is { } cached)
+            {
+                _logger.LogDebug("Using the cached copy of the archive {File} from Jimaku entry {EntryID}.", file.Name, entryID);
+                path = cached;
+            }
+            else
+            {
+                var bytes = await _jimaku.DownloadAsync(file, MaxArchiveBytes, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    path = _archives.Store(entryID, file, bytes);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("Unable to keep the archive {File} in the cache, so later episodes download it again: {Message}", file.Name, ex.Message);
+                    return ExtractFromZip(new MemoryStream(bytes, writable: false), request);
+                }
+            }
+        }
+        finally
+        {
+            _archiveLock.Release();
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return ExtractFromZip(stream, request);
+    }
+
     /// <summary>
     /// The best entry of a ZIP archive for the episode, and its content; or
     /// <c>null</c> when it holds none. Entries larger than a subtitle may be
     /// are passed over.
     /// </summary>
-    internal static (string Entry, byte[] Content)? ExtractFromZip(byte[] archive, PickRequest request)
+    internal static (string Entry, byte[] Content)? ExtractFromZip(Stream archive, PickRequest request)
     {
-        using var zip = new ZipArchive(new MemoryStream(archive, writable: false), ZipArchiveMode.Read);
+        using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
         var entries = zip.Entries
             .Where(e => !string.IsNullOrEmpty(e.Name) && e.Length > 0 && e.Length <= MaxSubtitleBytes)
             .ToDictionary(e => e.FullName, StringComparer.Ordinal);

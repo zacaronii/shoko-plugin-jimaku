@@ -47,21 +47,42 @@ public static partial class EpisodeParser
     /// The episodes the file name stands for, or <c>null</c> when it has no
     /// clear episode number.
     /// </summary>
-    public static EpisodeRange? Parse(string fileName)
+    public static EpisodeRange? Parse(string fileName) => ParseWithSeason(fileName).Range;
+
+    /// <summary>
+    /// The episodes the file name stands for, and the season they are
+    /// numbered within when the number came from <c>SxxEyy</c>
+    /// (<c>S12E33</c>: season 12). The season is <c>null</c> when the number
+    /// is not season-relative: a Japanese <c>第N話</c> (which wins over an
+    /// <c>SxxEyy</c> in the same name, being the absolute number), or any
+    /// other shape.
+    /// </summary>
+    public static (EpisodeRange? Range, int? Season) ParseWithSeason(string fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName))
-            return null;
+            return (null, null);
 
         var name = Normalize(fileName);
         if (IsExtra().IsMatch(name) || HalfEpisode().IsMatch(name))
-            return null;
+            return (null, null);
 
         name = Clean(name);
 
         // Explicit markers first: they say which number is the episode.
-        if (Try(SeasonEpisode().Match(name), out var range)
-            || Try(JapaneseEpisode().Match(name), out range)
-            || Try(EpisodeWord().Match(name), out range)
+        // "第275話" is the absolute number, so it beats "S12E33" beside it.
+        if (Try(JapaneseEpisode().Match(name), out var range))
+            return (range, null);
+
+        var seasonEpisode = SeasonEpisode().Match(name);
+        if (Try(seasonEpisode, out range))
+            return (range, int.Parse(seasonEpisode.Groups["s"].Value, NumberStyles.None, CultureInfo.InvariantCulture));
+
+        return (ParseLoose(name), null);
+    }
+
+    private static EpisodeRange? ParseLoose(string name)
+    {
+        if (Try(EpisodeWord().Match(name), out var range)
             || Try(Hash().Match(name), out range))
             return range;
 
@@ -187,7 +208,7 @@ public static partial class EpisodeParser
     [GeneratedRegex(@"\s{2,}")]
     private static partial Regex MultipleSpaces();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9])S\d{1,2}\s?E(?<a>\d{1,4})(?:v\d)?(?:\s?-\s?(?:S\d{1,2})?E?(?<b>\d{1,4}))?(?!\d)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9])S(?<s>\d{1,2})\s?E(?<a>\d{1,4})(?:v\d)?(?:\s?-\s?(?:S\d{1,2})?E?(?<b>\d{1,4}))?(?!\d)", RegexOptions.IgnoreCase)]
     private static partial Regex SeasonEpisode();
 
     [GeneratedRegex(@"第\s?(?<a>\d{1,4})\s?[話话回](?:\s?[-~～〜]\s?第?\s?(?<b>\d{1,4})\s?[話话回]?)?")]

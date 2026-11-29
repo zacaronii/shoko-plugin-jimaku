@@ -66,6 +66,24 @@ public class EpisodeParserTests
     public void NoClearEpisode(string name)
         => Assert.Null(EpisodeParser.Parse(name));
 
+    [Theory]
+    // 第N話 / 第N回 is the absolute number, and beats SxxEyy in the same name.
+    [InlineData("SOME－SHOW－.疾風伝.S12E33.第275話.サブタイトル.WEB-DL.Hulu.ja.srt", 275, null)]
+    [InlineData("Some Show S03E02 第28回 [WEB].srt", 28, null)]
+    [InlineData("ある番組 第3回.srt", 3, null)]
+    // SxxEyy alone: the number is within that season.
+    [InlineData("Some.Show.S12E33.WEB-DL.ja.srt", 33, 12)]
+    [InlineData("Some Show.S01E07.WEBRip.Netflix.ja[cc].srt", 7, 1)]
+    [InlineData("Some Show.S00E01.ja.srt", 1, 0)]
+    // Other shapes carry no season.
+    [InlineData("[Group] Some Show S2 - 06.ass", 6, null)]
+    public void Season(string name, int episode, int? season)
+    {
+        var (range, parsedSeason) = EpisodeParser.ParseWithSeason(name);
+        Assert.Equal(new EpisodeRange(episode, episode), range);
+        Assert.Equal(season, parsedSeason);
+    }
+
     [Fact]
     public void ManyLooseNumbers_IsNotGuessed()
         => Assert.Null(EpisodeParser.Parse("Show 3 and 4 x 7 extra"));

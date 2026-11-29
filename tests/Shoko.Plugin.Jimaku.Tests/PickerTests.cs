@@ -85,6 +85,80 @@ public class PickerTests
         Assert.Equal(["Show/Show - 05.ass", "Show/Show - 05.srt"], SubtitlePicker.PickArchiveEntries(entries, Ep(5)));
     }
 
+    [Fact]
+    public void JapaneseAbsoluteNumber_BeatsSeasonEpisode()
+    {
+        // A long-running entry numbered 1-500 on AniDB, uploaded in TV seasons.
+        var files = new[] { F("Show.S12E33.第275話.Title.WEB-DL.ja.srt", New), F("Show.S02E01.第33話.Title.WEB-DL.ja.srt") };
+        Assert.Equal("Show.S02E01.第33話.Title.WEB-DL.ja.srt", Best(files, Ep(33)));
+        Assert.Equal("Show.S12E33.第275話.Title.WEB-DL.ja.srt", Best(files, Ep(275)));
+    }
+
+    [Fact]
+    public void LaterSeasons_MixedInOneEntry_AreNotMatched()
+    {
+        var files = new[] { F("Show.S12E33.WEB-DL.ja.srt"), F("Show.S11E33.WEB-DL.ja.srt"), F("Show.S11E34.WEB-DL.ja.srt") };
+        Assert.Null(Best(files, Ep(33)));
+        Assert.Null(Best(files, Ep(1, 33)));
+    }
+
+    [Fact]
+    public void Season1_MatchesAsToday()
+    {
+        Assert.Equal("Show.S01E07.WEBRip.ja.srt", Best([F("Show.S01E06.WEBRip.ja.srt"), F("Show.S01E07.WEBRip.ja.srt")], Ep(7)));
+        // Season 1 files are trusted beside later ones; the later ones are not.
+        Assert.Equal("Show.S01E05.ja.srt", Best([F("Show.S01E05.ja.srt"), F("Show.S02E05.ja.srt", New)], Ep(5)));
+    }
+
+    [Fact]
+    public void OneLaterSeason_InTheWholeEntry_IsMatched()
+        // A "Season 2" AniList entry whose files are all S02Eyy.
+        => Assert.Equal("Show.S02E05.ja.srt", Best([F("Show.S02E04.ja.srt"), F("Show.S02E05.ja.srt"), F("Show - Notes.txt")], Ep(5)));
+
+    [Fact]
+    public void SpecialsSeason_IsNotMatched()
+        => Assert.Null(Best([F("Show.S00E01.ja.srt")], Ep(1)));
+
+    [Fact]
+    public void AlreadyFiltered_NeverTrustsALaterSeason()
+    {
+        // Jimaku's filter may answer S12E33 for episode 33 of a show numbered 1-500.
+        Assert.Null(Best([F("Show.S12E33.ja.srt")], Ep(33) with { AlreadyFiltered = true }));
+        Assert.Equal("Show.S01E33.ja.srt", Best([F("Show.S12E33.ja.srt"), F("Show.S01E33.ja.srt")], Ep(33) with { AlreadyFiltered = true }));
+    }
+
+    [Theory]
+    [InlineData("[Group] Show - 01 [BD 1080p].ass", "bd")]
+    [InlineData("Show.S01E01.1080p.BluRay.x264.srt", "bd")]
+    [InlineData("[Group] Show - 01 (BDRip 1080p).ass", "bd")]
+    [InlineData("[Group] Show - 01 [DVD 480p].ass", "dvd")]
+    [InlineData("Show.S01E01.WEB-DL.Hulu.ja.srt", "web")]
+    [InlineData("Show.S01E01.WEBRip.Netflix.ja[cc].srt", "web")]
+    [InlineData("Show [035-500] [TV] (Formatting Edit).zip", "tv")]
+    [InlineData("Show - 01.ass", null)]
+    [InlineData("Show - 01 [BD+WEB].ass", null)]
+    [InlineData("/anime/Show [BD]/Show - 01 [WEB].mkv", "web")]
+    public void Source(string name, string? source)
+        => Assert.Equal(source, SubtitlePicker.SourceOf(name));
+
+    [Fact]
+    public void SameSource_BeatsNewer_ButNotTheGroup()
+    {
+        var files = new[] { F("Show - 03 [TV].ass", New), F("Show - 03 [BD].ass"), F("[Mine] Show - 03 [WEB].ass") };
+        Assert.Equal("Show - 03 [BD].ass", Best(files[..2], Ep(3) with { Source = "bd" }));
+        Assert.Equal("Show - 03 [TV].ass", Best(files[..2], Ep(3)));
+        Assert.Equal("[Mine] Show - 03 [WEB].ass", Best(files, Ep(3) with { Source = "bd", ReleaseGroup = ["Mine"] }));
+        // An unmarked file beats one marked for another source.
+        Assert.Equal("Show - 03.ass", Best([F("Show - 03 [TV].ass", New), F("Show - 03.ass")], Ep(3) with { Source = "bd" }));
+    }
+
+    [Fact]
+    public void Archives_SameSourceFirst()
+    {
+        var files = new[] { F("Show [001-500] [TV].zip"), F("Show [001-500] [BD].zip") };
+        Assert.Equal("Show [001-500] [BD].zip", SubtitlePicker.PickArchives(files, Ep(33) with { Source = "bd" })[0].Name);
+    }
+
     [Theory]
     [InlineData("[Mine] Show - 01.ass", true)]
     [InlineData("[ mine ] Show - 01.ass", true)]

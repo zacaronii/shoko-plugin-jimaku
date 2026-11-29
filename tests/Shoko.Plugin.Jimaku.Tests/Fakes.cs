@@ -27,6 +27,9 @@ internal sealed class FakeJimaku : HttpMessageHandler
     /// <summary>What Jimaku's own episode filter answers, per entry and episode; all files when not set.</summary>
     public Dictionary<(long, int), List<string>> EpisodeFilter { get; } = [];
 
+    /// <summary>A file's last_modified, when set; else one day per position from 2026-01-01.</summary>
+    public Dictionary<string, DateTimeOffset> Modified { get; } = [];
+
     public List<HttpRequestMessage> Requests { get; } = [];
 
     public List<string> Downloads => [.. Requests.Where(r => r.RequestUri!.AbsolutePath.Contains("/download/")).Select(r => Uri.UnescapeDataString(r.RequestUri!.AbsolutePath.Split('/')[^1]))];
@@ -87,7 +90,7 @@ internal sealed class FakeJimaku : HttpMessageHandler
                 url = $"https://jimaku.cc/entry/{idNumber}/download/{Uri.EscapeDataString(n)}",
                 name = n,
                 size = files[n].Length,
-                last_modified = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(i).ToString("O"),
+                last_modified = (Modified.TryGetValue(n, out var at) ? at : new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(i)).ToString("O"),
             });
             return Task.FromResult(Json(JsonSerializer.Serialize(list)));
         }
@@ -199,12 +202,15 @@ internal sealed class Harness : IDisposable
 
     public SubtitleService Service { get; }
 
+    public ArchiveCache Archives { get; }
+
     public Harness()
     {
         var gate = new RequestGate(() => 25, Time, (_, _) => Task.CompletedTask);
         Client = new JimakuClient(() => new HttpClient(Jimaku, disposeHandler: false), () => Config.ApiKey, gate, Time, (_, _) => Task.CompletedTask);
         Records = new SidecarRecords(Path.Combine(Library.Root.FullName, ".plugin", "written.json"), Log);
-        Service = new SubtitleService(Client, new FakeMappings(Map), Records, () => Config, Time, Log);
+        Archives = new ArchiveCache(Path.Combine(Library.Root.FullName, ".plugin", "archives"), Time);
+        Service = new SubtitleService(Client, new FakeMappings(Map), Records, () => Config, Time, Log, Archives);
     }
 
     public static VideoJob Job(string videoPath, int anidb = 10, int episode = 1, IReadOnlyList<int>? linked = null, bool embedded = false, bool awaiting = false, string? group = null)
