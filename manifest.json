@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ShokoAnime/ShokoServer/master/Shoko.BuildTools/manifest.schema.json",
+  "id": "9098237a-4678-5f75-be12-1aaed7a2c4cf",
+  "name": "Jimaku Subtitles",
+  "overview": "Fetches Japanese subtitles from Jimaku for episode files that have none, and writes them next to the video as sidecar files (video.ja.ass) that Jellyfin and Shokofin pick up. Never overwrites a file. Dry run is on until you turn it off.",
+  "namespace": "jimaku",
+  "authors": "zacaronii",
+  "repository_url": "https://github.com/zacaronii/shoko-plugin-jimaku",
+  "tags": [
+    "service-registration",
+    "subtitles",
+    "japanese",
+    "jimaku",
+    "sidecar"
+  ],
+  "releases": []
+}
