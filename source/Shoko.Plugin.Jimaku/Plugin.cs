@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -7,6 +8,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.Plugin.Enums;
+using Shoko.Abstractions.Plugin.Models;
 
 namespace Shoko.Plugin.Jimaku;
 
@@ -17,6 +20,15 @@ namespace Shoko.Plugin.Jimaku;
 public partial class Plugin : IPlugin<JimakuConfiguration>, IPluginServiceRegistration
 {
     private const string UserAgent = "shoko-plugin-jimaku";
+
+    /// <summary>
+    /// The settings page: Shoko 6's Web UI has no page for a plugin's
+    /// configuration, so the API key and switches are set here (admins only).
+    /// </summary>
+    public IReadOnlyList<PluginPage> GetPages() =>
+    [
+        new() { Name = "Jimaku settings", Url = "/plugin/jimaku/settings", Visibility = PluginPageVisibility.Authenticated, CanEmbed = true },
+    ];
 
     /// <inheritdoc/>
     public static void RegisterServices(IServiceCollection serviceCollection, IApplicationPaths applicationPaths)
