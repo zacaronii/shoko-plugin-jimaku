@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="source/Shoko.Plugin.Jimaku/Shoko.Plugin.Jimaku.csproj" />
+  <Project Path="tests/Shoko.Plugin.Jimaku.Tests/Shoko.Plugin.Jimaku.Tests.csproj" />
+</Solution>

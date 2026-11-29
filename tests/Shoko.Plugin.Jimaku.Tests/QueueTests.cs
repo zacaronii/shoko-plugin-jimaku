@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-only
+namespace Shoko.Plugin.Jimaku.Tests;
+
+public class QueueTests
+{
+    private sealed class Setup : IDisposable
+    {
+        public Harness H { get; } = new();
+
+        public Dictionary<int, DescribeResult> Videos { get; } = [];
+
+        public SubtitleQueue Queue { get; }
+
+        public Setup()
+        {
+            H.Map[10] = [new MappingTarget(100, 1, 12, 1)];
+            H.Jimaku.Add(new FakeJimaku.Entry(7, 100, "Test Show"), ("Test Show - 01.ass", Subs.Ass("1")), ("Test Show - 02.ass", Subs.Ass("2")));
+            Queue = new SubtitleQueue(id => Videos.TryGetValue(id, out var d) ? d : null, () => Videos.Keys, H.Service, H.Records, () => H.Config, H.Time, H.Log);
+        }
+
+        public string Ready(int id, string relativePath, int episode, bool awaiting = false)
+        {
+            var path = H.Library.Video(relativePath);
+            Videos[id] = new(DescribeStatus.Ready, Harness.Job(path, episode: episode, awaiting: awaiting) with { VideoID = id }, string.Empty);
+            return path;
+        }
+
+        public Task Run() => Queue.RunDueAsync(TestContext.Current.CancellationToken);
+
+        public void Dispose() => H.Dispose();
+    }
+
+    [Fact]
+    public async Task WaitsTheSettleTime_AndEachEventRestartsIt()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Show/Test Show - 01.mkv", 1);
+        s.H.Config.SettleSeconds = 120;
+
+        s.Queue.Enqueue(1);
+        await s.Run();
+        Assert.Empty(s.H.Jimaku.Requests);
+
+        s.H.Time.Advance(TimeSpan.FromSeconds(100));
+        s.Queue.Enqueue(1);
+        s.H.Time.Advance(TimeSpan.FromSeconds(100));
+        await s.Run();
+        Assert.Empty(s.H.Jimaku.Requests);
+
+        s.H.Time.Advance(TimeSpan.FromSeconds(30));
+        await s.Run();
+        Assert.Equal(["Show/Test Show - 01.ja.ass", "Show/Test Show - 01.mkv"], s.H.Library.Files());
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
+    public void Disabled_QueuesNothingFromEvents()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.H.Config.Enabled = false;
+
+        s.Queue.Enqueue(1);
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task DropFolder_WaitsForTheMove_ThenFollowsIt()
+    {
+        using var s = new Setup();
+        var dropped = s.Ready(1, "drop/test show 01.mkv", 1, awaiting: true);
+        s.Queue.Enqueue(1);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+        Assert.Equal(["drop/test show 01.mkv"], s.H.Library.Files());
+        Assert.Equal(1, s.Queue.PendingCount);
+
+        // Shoko's renamer moves it; the move event queues it again.
+        var moved = Path.Combine(s.H.Library.Root.FullName, "Show", "Test Show - 01.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(dropped, moved);
+        s.Videos[1] = new(DescribeStatus.Ready, Harness.Job(moved, episode: 1) with { VideoID = 1 }, string.Empty);
+        s.Queue.HandleRelocated(1, dropped, moved);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+
+        Assert.Equal(["Show/Test Show - 01.ja.ass", "Show/Test Show - 01.mkv"], s.H.Library.Files());
+    }
+
+    [Fact]
+    public async Task DropFolder_WithNoMove_IsWrittenAfterAFewTries()
+    {
+        using var s = new Setup();
+        s.Ready(1, "drop/Test Show - 01.mkv", 1, awaiting: true);
+        s.Queue.Enqueue(1);
+        for (var i = 0; i <= SubtitleQueue.RelocationWaitAttempts; i++)
+        {
+            s.H.Time.Advance(TimeSpan.FromMinutes(10));
+            await s.Run();
+        }
+
+        Assert.Equal(["drop/Test Show - 01.ja.ass", "drop/Test Show - 01.mkv"], s.H.Library.Files());
+    }
+
+    [Fact]
+    public async Task MovedLater_TheWrittenSubtitleFollows()
+    {
+        using var s = new Setup();
+        var first = s.Ready(1, "Show/Test Show - 01.mkv", 1);
+        s.Queue.Enqueue(1);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+
+        // Renamed outside the drop folder later, and Shoko did not take the subtitle along.
+        var renamed = Path.Combine(s.H.Library.Root.FullName, "Show (2026)", "Test Show (2026) - 01.mkv");
+        Directory.CreateDirectory(Path.GetDirectoryName(renamed)!);
+        File.Move(first, renamed);
+        s.Videos[1] = new(DescribeStatus.Ready, Harness.Job(renamed, episode: 1) with { VideoID = 1 }, string.Empty);
+        s.Queue.HandleRelocated(1, first, renamed);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+
+        Assert.Equal(["Show (2026)/Test Show (2026) - 01.ja.ass", "Show (2026)/Test Show (2026) - 01.mkv"], s.H.Library.Files());
+        Assert.Single(s.H.Jimaku.Downloads);
+        Assert.Equal(renamed, Assert.Single(s.H.Records.All).VideoPath);
+    }
+
+    [Fact]
+    public async Task NotLinkedYet_IsTriedAgainLater()
+    {
+        using var s = new Setup();
+        s.Videos[1] = new(DescribeStatus.NotLinkedYet, null, "not linked");
+        s.Queue.Enqueue(1);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+        Assert.Equal(1, s.Queue.PendingCount);
+
+        s.Ready(1, "Test Show - 02.mkv", 2);
+        s.H.Time.Advance(SubtitleQueue.LinkRetryDelay);
+        await s.Run();
+        Assert.Equal(["Test Show - 02.ja.ass", "Test Show - 02.mkv"], s.H.Library.Files());
+    }
+
+    [Fact]
+    public async Task Backfill_RunsEveryVideo_DryRunFirst_AndCanBeStopped()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Ready(2, "Test Show - 02.mkv", 2);
+        s.Videos[3] = new(DescribeStatus.Unsupported, null, "a special");
+        s.H.Config.DryRun = true;
+        s.H.Config.Enabled = false; // The button works even when automatic handling is off.
+
+        var (queued, dryRun) = s.Queue.StartBackfill();
+        Assert.Equal(3, queued);
+        Assert.True(dryRun);
+        Assert.Equal(-1, s.Queue.StartBackfill().Queued);
+
+        await s.Run();
+        Assert.Equal(["Test Show - 01.mkv", "Test Show - 02.mkv"], s.H.Library.Files());
+        Assert.Contains(s.H.Log.Lines, l => l.Message.Contains("Library scan finished: 3 videos; 0 written, 2 would be written"));
+
+        s.H.Config.DryRun = false;
+        Assert.Equal(3, s.Queue.StartBackfill().Queued);
+        Assert.Equal(3, s.Queue.StopBackfill());
+        await s.Run();
+        Assert.Equal(["Test Show - 01.mkv", "Test Show - 02.mkv"], s.H.Library.Files());
+    }
+
+    [Fact]
+    public async Task GoneVideo_IsDropped()
+    {
+        using var s = new Setup();
+        s.Queue.Enqueue(42);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+}

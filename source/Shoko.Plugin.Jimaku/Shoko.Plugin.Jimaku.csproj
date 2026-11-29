@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <OutputType>Library</OutputType>
+        <LangVersion>latest</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>disable</ImplicitUsings>
+        <EnableDynamicLoading>true</EnableDynamicLoading>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <AssemblyName>Shoko.Plugin.Jimaku</AssemblyName>
+        <RootNamespace>Shoko.Plugin.Jimaku</RootNamespace>
+        <Title>Jimaku Subtitles</Title>
+        <Authors>zacaronii</Authors>
+        <RepositoryUrl>https://github.com/zacaronii/shoko-plugin-jimaku</RepositoryUrl>
+        <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+        <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    </PropertyGroup>
+
+    <PropertyGroup Label="Plugin">
+        <PluginGenerateClass>true</PluginGenerateClass>
+        <PluginID>9098237a-4678-5f75-be12-1aaed7a2c4cf</PluginID>
+        <PluginName>Jimaku Subtitles</PluginName>
+        <PluginOverview>Fetches Japanese subtitles from Jimaku for episode files that have none, and writes them next to the video as sidecar files (video.ja.ass) that Jellyfin and Shokofin pick up. Never overwrites a file. Dry run is on until you turn it off.</PluginOverview>
+        <PluginNamespace>jimaku</PluginNamespace>
+        <PluginTags>subtitles,japanese,jimaku,sidecar</PluginTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Shoko.Abstractions" Version="$(ShokoAbstractionsVersion)" ExcludeAssets="runtime" PrivateAssets="All" />
+        <PackageReference Include="Shoko.BuildTools.Targets" Version="0.8.0" PrivateAssets="All" ExcludeAssets="runtime" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Shoko.Plugin.Jimaku.Tests" />
+        <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+    </ItemGroup>
+</Project>

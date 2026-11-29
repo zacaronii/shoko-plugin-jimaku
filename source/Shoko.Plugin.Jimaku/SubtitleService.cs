@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+
+namespace Shoko.Plugin.Jimaku;
+
+/// <summary>
+/// How handling a video ended.
+/// </summary>
+public enum Outcome
+{
+    /// <summary>A subtitle was written.</summary>
+    Written,
+
+    /// <summary>Dry run: a subtitle would have been written.</summary>
+    DryRun,
+
+    /// <summary>Nothing to do: every file has a Japanese subtitle, or the plugin is off.</summary>
+    Skipped,
+
+    /// <summary>Jimaku has nothing for the episode.</summary>
+    NotFound,
+
+    /// <summary>Not now: try again later.</summary>
+    Retry,
+
+    /// <summary>Something failed; it was logged.</summary>
+    Failed,
+}
+
+/// <summary>
+/// How handling a video ended, with a sentence for the log.
+/// </summary>
+/// <param name="Outcome">How it ended.</param>
+/// <param name="Message">What happened.</param>
+public sealed record ProcessResult(Outcome Outcome, string Message);
+
+/// <summary>
+/// Finds and writes the Japanese subtitle of one video: checks it needs one,
+/// finds the AniList entry and episode, the Jimaku entry, picks the file,
+/// and writes it next to each of the video's files, never over a file.
+/// Never throws, except when cancelled.
+/// </summary>
+public sealed class SubtitleService
+{
+    internal const long MaxSubtitleBytes = 16L << 20;
+
+    internal const long MaxArchiveBytes = 64L << 20;
+
+    private readonly IJimakuClient _jimaku;
+
+    private readonly IMappingSource _mappings;
+
+    private readonly SidecarRecords _records;
+
+    private readonly Func<JimakuConfiguration> _config;
+
+    private readonly TimeProvider _time;
+
+    private readonly ILogger _logger;
+
+    private string? _refusedKey;
+
+    private bool _warnedNoKey;
+
+    /// <summary>
+    /// Creates the service.
+    /// </summary>
+    public SubtitleService(IJimakuClient jimaku, IMappingSource mappings, SidecarRecords records, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger)
+    {
+        _jimaku = jimaku;
+        _mappings = mappings;
+        _records = records;
+        _config = config;
+        _time = time;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Handles one video.
+    /// </summary>
+    /// <param name="job">The video.</param>
+    /// <param name="ignoreRelocation">Write even when a file still sits in a drop source folder.</param>
+    /// <param name="cancellationToken">Cancels the work.</param>
+    public async Task<ProcessResult> ProcessAsync(VideoJob job, bool ignoreRelocation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ProcessCore(job, ignoreRelocation, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (JimakuException ex) when (ex.IsAuthFailure)
+        {
+            var key = _config().ApiKey?.Trim();
+            if (_refusedKey != key)
+                _logger.LogWarning("{Message} Nothing more is asked of Jimaku until the key is changed.", ex.Message);
+            _refusedKey = key;
+            return new(Outcome.Failed, ex.Message);
+        }
+        catch (Exception ex) when (ex is JimakuException or HttpRequestException or JsonException or IOException or InvalidDataException or UnauthorizedAccessException or TaskCanceledException)
+        {
+            _logger.LogWarning("Unable to fetch a subtitle for {Title} episode {Episode} (video {VideoID}): {Message}", job.Title, job.EpisodeNumber, job.VideoID, ex.Message);
+            return new(Outcome.Failed, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error while fetching a subtitle for {Title} episode {Episode} (video {VideoID}).", job.Title, job.EpisodeNumber, job.VideoID);
+            return new(Outcome.Failed, ex.Message);
+        }
+    }
+
+    private async Task<ProcessResult> ProcessCore(VideoJob job, bool ignoreRelocation, CancellationToken cancellationToken)
+    {
+        var config = _config();
+        var key = config.ApiKey?.Trim();
+        if (string.IsNullOrEmpty(key))
+        {
+            if (!_warnedNoKey)
+                _logger.LogInformation("No Jimaku API key is set; no subtitles are fetched. Set one in the plugin's settings.");
+            _warnedNoKey = true;
+            return new(Outcome.Skipped, "no API key");
+        }
+
+        if (key == _refusedKey)
+            return new(Outcome.Skipped, "Jimaku refused this API key earlier");
+
+        if (config.SkipIfEmbeddedJapanese && job.HasEmbeddedJapanese)
+            return new(Outcome.Skipped, "the file has an embedded Japanese track");
+
+        var needing = new List<VideoLocation>();
+        foreach (var location in job.Locations)
+        {
+            if (Sidecars.FindJapaneseSidecar(location.Path) is { } existing)
+            {
+                _logger.LogDebug("{Video} already has the Japanese subtitle {Existing}.", location.Path, existing);
+                continue;
+            }
+
+            if (_records.ForVideo(location.Path).Any(r => !File.Exists(r.Path)))
+            {
+                _logger.LogDebug("The subtitle written earlier for {Video} was deleted; not fetching it again.", location.Path);
+                continue;
+            }
+
+            needing.Add(location);
+        }
+
+        if (needing.Count is 0)
+            return new(Outcome.Skipped, "every file already has a Japanese subtitle");
+
+        if (!ignoreRelocation && needing.Any(l => l.AwaitingRelocation))
+            return new(Outcome.Retry, "the file is still in a drop source folder, waiting for Shoko to move it");
+
+        // The AniList entry and episode.
+        var mapped = await _mappings.GetAsync(job.AnidbAnimeID, cancellationToken).ConfigureAwait(false);
+        var targets = ResolveTargets(job.LinkedAnilistIDs, mapped, config.UseShokoLinks);
+        var target = targets.FirstOrDefault(t => t.Contains(job.EpisodeNumber));
+        if (target is null)
+            return new(Outcome.NotFound, $"no AniList entry is known for AniDB {job.AnidbAnimeID} episode {job.EpisodeNumber}");
+
+        var anilistEpisode = job.EpisodeNumber - target.SourceStart + target.TargetStart;
+        var entry = await _jimaku.FindByAnilistAsync(target.MediaID, cancellationToken).ConfigureAwait(false);
+        if (entry is null)
+            return new(Outcome.NotFound, $"Jimaku has no entry for AniList {target.MediaID}");
+
+        var episodes = anilistEpisode == job.EpisodeNumber ? new[] { anilistEpisode } : [anilistEpisode, job.EpisodeNumber];
+        var request = new PickRequest(episodes, config.Formats, job.ReleaseGroup, entry.Flags.Movie, config.UseArchives);
+        var files = await _jimaku.GetFilesAsync(entry.ID, null, cancellationToken).ConfigureAwait(false);
+        (JimakuFile File, bool IsArchive)? choice = null;
+        IReadOnlyList<JimakuFile> filtered = [];
+        if (SubtitlePicker.PickFiles(files, request) is [var direct, ..])
+        {
+            choice = (direct, false);
+        }
+        else
+        {
+            // Jimaku's own matching knows split seasons and odd names.
+            if (!entry.Flags.Movie)
+                filtered = await _jimaku.GetFilesAsync(entry.ID, anilistEpisode, cancellationToken).ConfigureAwait(false);
+            if (SubtitlePicker.PickFiles(filtered, request with { AlreadyFiltered = true }) is [var matched, ..])
+                choice = (matched, false);
+            else if (SubtitlePicker.PickArchives(files, request) is [var archive, ..])
+                choice = (archive, true);
+            else if (SubtitlePicker.PickArchives(filtered, request with { AlreadyFiltered = true }) is [var matchedArchive, ..])
+                choice = (matchedArchive, true);
+        }
+
+        if (choice is null)
+            return new(Outcome.NotFound, $"Jimaku entry {entry.ID} ({entry.Name}) has no {string.Join('/', config.Formats)} file for episode {anilistEpisode}");
+
+        var (file, isArchive) = choice.Value;
+        var description = $"{job.Title} episode {job.EpisodeNumber} (AniList {target.MediaID} episode {anilistEpisode})";
+        if (config.DryRun)
+        {
+            foreach (var location in needing)
+            {
+                var targetPath = isArchive
+                    ? Sidecars.TargetPath(location.Path, config.Tag, "<ext>")
+                    : Sidecars.TargetPath(location.Path, config.Tag, SubtitlePicker.Extension(file.Name));
+                _logger.LogInformation(
+                    isArchive
+                        ? "Dry run: would download the archive {File} from Jimaku entry {EntryID} ({Entry}), take {Description} out of it and write {Target}."
+                        : "Dry run: would download {File} from Jimaku entry {EntryID} ({Entry}) for {Description} and write {Target}.",
+                    file.Name, entry.ID, entry.Name, description, targetPath);
+            }
+
+            return new(Outcome.DryRun, $"would write {file.Name}");
+        }
+
+        byte[] content;
+        string extension;
+        string? archiveEntry = null;
+        if (isArchive)
+        {
+            var archive = await _jimaku.DownloadAsync(file, MaxArchiveBytes, cancellationToken).ConfigureAwait(false);
+            var extracted = ExtractFromZip(archive, request);
+            if (extracted is null)
+                return new(Outcome.NotFound, $"the archive {file.Name} holds no {string.Join('/', config.Formats)} file for episode {anilistEpisode}");
+            (archiveEntry, content) = extracted.Value;
+            extension = SubtitlePicker.Extension(archiveEntry);
+        }
+        else
+        {
+            content = await _jimaku.DownloadAsync(file, MaxSubtitleBytes, cancellationToken).ConfigureAwait(false);
+            extension = SubtitlePicker.Extension(file.Name);
+        }
+
+        if (!LooksLikeSubtitle(content, extension))
+            return new(Outcome.Failed, $"{archiveEntry ?? file.Name} does not look like a {extension} subtitle; not written");
+
+        var hash = Sidecars.Hash(content);
+        var written = 0;
+        foreach (var location in needing)
+        {
+            var targetPath = Sidecars.TargetPath(location.Path, config.Tag, extension);
+            if (!Sidecars.TryWriteNew(targetPath, content))
+            {
+                _logger.LogInformation("Not writing {Target}: a file is already there.", targetPath);
+                continue;
+            }
+
+            _records.Add(new SidecarRecord
+            {
+                VideoID = job.VideoID,
+                VideoPath = location.Path,
+                Path = targetPath,
+                Sha256 = hash,
+                JimakuEntryID = entry.ID,
+                JimakuFileName = file.Name,
+                ArchiveEntry = archiveEntry,
+                WrittenAt = _time.GetUtcNow(),
+            });
+            written++;
+            _logger.LogInformation("Wrote {Target} from Jimaku entry {EntryID} ({Entry}), file {File}{Inner}, for {Description}.",
+                targetPath, entry.ID, entry.Name, file.Name, archiveEntry is null ? string.Empty : $" ({archiveEntry})", description);
+        }
+
+        return written > 0
+            ? new(Outcome.Written, $"wrote {written} subtitle file(s)")
+            : new(Outcome.Skipped, "a file was already at every target");
+    }
+
+    /// <summary>
+    /// The AniList targets for a series: Shoko's own AniList links first
+    /// (refined by the mapping file's episode ranges when it has them), else
+    /// the mapping file's targets. (Tracker Sync's rule.)
+    /// </summary>
+    public static IReadOnlyList<MappingTarget> ResolveTargets(IReadOnlyList<int> linkedMediaIDs, IReadOnlyList<MappingTarget> mapped, bool useShokoLinks)
+    {
+        if (useShokoLinks && linkedMediaIDs.Count > 0)
+        {
+            var result = new List<MappingTarget>();
+            foreach (var id in linkedMediaIDs.Distinct())
+            {
+                var ranges = mapped.Where(t => t.MediaID == id).ToList();
+                if (ranges.Count > 0)
+                    result.AddRange(ranges);
+                else if (linkedMediaIDs.Distinct().Count() is 1)
+                    result.Add(MappingTarget.Identity(id));
+            }
+
+            if (result.Count > 0)
+                return result;
+        }
+
+        return mapped;
+    }
+
+    /// <summary>
+    /// The best entry of a ZIP archive for the episode, and its content; or
+    /// <c>null</c> when it holds none. Entries larger than a subtitle may be
+    /// are passed over.
+    /// </summary>
+    internal static (string Entry, byte[] Content)? ExtractFromZip(byte[] archive, PickRequest request)
+    {
+        using var zip = new ZipArchive(new MemoryStream(archive, writable: false), ZipArchiveMode.Read);
+        var entries = zip.Entries
+            .Where(e => !string.IsNullOrEmpty(e.Name) && e.Length > 0 && e.Length <= MaxSubtitleBytes)
+            .ToDictionary(e => e.FullName, StringComparer.Ordinal);
+        var picks = SubtitlePicker.PickArchiveEntries([.. entries.Keys], request);
+        if (picks is not [var best, ..])
+            return null;
+
+        using var stream = entries[best].Open();
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            if (buffer.Length + read > MaxSubtitleBytes)
+                return null;
+            buffer.Write(chunk, 0, read);
+        }
+
+        return (best, buffer.ToArray());
+    }
+
+    /// <summary>
+    /// A light check that the bytes are a text subtitle of that format, so an
+    /// error page or a binary file is never written as one.
+    /// </summary>
+    internal static bool LooksLikeSubtitle(byte[] content, string extension)
+    {
+        if (content.Length is 0 || content.Length > MaxSubtitleBytes)
+            return false;
+
+        string text;
+        if (content.Length >= 2 && (content[0] == 0xFF && content[1] == 0xFE || content[0] == 0xFE && content[1] == 0xFF))
+        {
+            text = (content[0] == 0xFF ? Encoding.Unicode : Encoding.BigEndianUnicode).GetString(content, 2, Math.Min(content.Length - 2, 1 << 20));
+        }
+        else
+        {
+            var head = content.AsSpan(0, Math.Min(content.Length, 8192));
+            if (head.Contains((byte)0))
+                return false;
+            // Shift-JIS and UTF-8 keep ASCII as it is, which is all the check reads.
+            text = Encoding.Latin1.GetString(content, 0, Math.Min(content.Length, 1 << 20));
+        }
+
+        return extension switch
+        {
+            "ass" or "ssa" => text.Contains("[Script Info]", StringComparison.OrdinalIgnoreCase) || text.Contains("Dialogue:", StringComparison.Ordinal),
+            "srt" => text.Contains("-->", StringComparison.Ordinal),
+            _ => false,
+        };
+    }
+}

@@ -1,0 +1,213 @@
+# Jimaku Subtitles for Shoko
+
+A Shoko Server 6 plugin that fetches **Japanese subtitles** from
+[Jimaku](https://jimaku.cc) for episode files that have none, and writes each
+one next to its video as a sidecar file, `Show - 01.ja.ass`, which Jellyfin
+(directly, or through Shokofin) shows as a Japanese subtitle track.
+
+It never overwrites a file. It keeps a list of what it wrote, follows those
+files when Shoko moves a video, and can delete them all again. **Dry run is
+on** until you turn it off: the log then says which file it would write,
+and where, without downloading anything.
+
+## What it does
+
+When Shoko recognises a file (a release is saved for it) or moves it, the
+plugin waits until the video has settled (2 minutes by default, so Shoko's
+renamer has moved it first), then:
+
+1. **Checks the file needs a subtitle.** It skips the file when:
+   - a Japanese subtitle sidecar is already next to it (`video.ja.ass`,
+     `video.jpn.srt`, `video_japanese.ass`, `video [jp].srt`, …);
+   - Shoko's media info shows a Japanese **text** track inside the file
+     (picture-based tracks such as PGS do not count; this check can be
+     turned off);
+   - the plugin wrote a subtitle for it before and you deleted it.
+
+   Only regular episodes are handled. Specials, credits, trailers and files
+   that hold several episodes are skipped.
+2. **Finds the AniList entry and episode.** It uses Shoko's own AniList
+   link when the AniList metadata plugin has made one, else the
+   [anibridge-mappings](https://github.com/anibridge/anibridge-mappings)
+   file. That file maps AniDB episode ranges to AniList entries, including
+   split seasons (AniDB episode 14 may be AniList episode 2 of a second
+   entry). It is downloaded once a day into the plugin's cache folder; when a
+   download fails, the old copy is kept.
+3. **Finds the Jimaku entry** by AniList ID, and lists its files.
+4. **Picks the file** for that episode (see below).
+5. **Writes it** next to every file of the video, as
+   `<video name>.<tag>.<ext>`, the tag being `ja` by default.
+
+### Picking the file
+
+Jimaku entries are folders of uploaded files, so the plugin reads the
+episode number out of each file name. It understands the common shapes:
+
+| Shape | Example |
+|---|---|
+| Fansub | `[Group] Title - 05 [1080p].ass`, `Title - 05v2`, `Title S2 - 06` |
+| Scene and streaming | `Title.S01E05.WEBRip.Netflix.ja[cc].srt`, `Title E07`, `Episode 10`, `#03` |
+| Japanese | `第05話`, full-width `第１２話` |
+| Bracketed and loose | `[Title][05]`, `Title 05 [BD].ass` |
+| Runs (archives) | `Title - 01-12 [BD].zip`, `(01-13)`, `第01話～第12話` |
+
+Resolutions, codecs, audio channels, years, CRCs, versions and season words
+are ignored. A name with no clear number, a half episode (`12.5`), or an
+extra (`NCOP`, `NCED`, `OP 2`, `SP01`, `Preview`) gives no match rather than
+a guess.
+
+From the files for the episode, the plugin prefers, in this order:
+
+1. **a single subtitle file over an archive**;
+2. **the preferred format**: `.ass` before `.srt` by default;
+3. **Japanese only**: dual-language files (`[JPN, ENG]`, `.ja-en`) and OCR
+   output come last;
+4. **retimed for your release**: a file starting with `[Group]` of the
+   video's release group;
+5. **the newest** upload.
+
+It looks for the AniList episode number first, and only when no file has it,
+for the AniDB number (some uploads number split seasons straight through).
+When nothing matches, it asks Jimaku's own episode filter, which also knows
+split seasons and odd names. For a movie entry the episode number does not
+matter.
+
+**Archives.** When there is no single file, a ZIP whose name gives a run
+holding the episode (or no number at all) is downloaded, and the episode's
+file is taken out of it by the same rules. 7z and RAR archives are never
+used. Archives can be turned off.
+
+Downloaded files are checked to look like a subtitle of their format
+(`[Script Info]` or `Dialogue:` for ASS, `-->` for SRT) before they are
+written. Their encoding is kept as uploaded.
+
+### Never overwriting
+
+- A file already at the target name is never replaced. The new file is
+  written to a hidden temporary file in the same folder, then moved into
+  place only if nothing is there, so a file that appears at the last moment
+  is safe too.
+- When Shoko moves a video, it moves the subtitles named after it along with
+  it. The plugin then updates its list. If a subtitle it wrote stayed behind,
+  it moves it to the new name itself, unless something is already there.
+
+### Undo
+
+**Undo all written subtitles** (in the plugin's settings) deletes every file
+the plugin wrote that is still exactly as written, and forgets the list. A
+file you changed since is kept, and named in the log.
+
+The list is `written-subtitles.json` in the plugin's database folder.
+
+## Setting it up
+
+1. **A Jimaku account and API key.** Register at <https://jimaku.cc> (free;
+   no e-mail needed), open your account page and generate an API key.
+2. In the Web UI, open **Settings → Plugins → Jimaku Subtitles**, paste the
+   key into **Jimaku API key**, and save. Shoko masks it in the Web UI and
+   the API.
+3. Leave **Dry run** on. New files are now handled as they come; the log
+   shows lines like:
+
+   ```
+   Dry run: would download [Group] Some Show - 03 [1080p].ass from Jimaku entry 1234 (Some Show) for Some Show episode 3 (AniList 100 episode 3) and write /anime/Some Show/Some Show - 03.ja.ass.
+   ```
+4. To go through the library you already have, press **Scan whole
+   library**. It queues every recognised video and works through them at the
+   configured pace (20 Jimaku requests a minute; one search and one file list
+   per series, then one download per episode). With dry run on, nothing is
+   downloaded. When it finishes, the log has a summary:
+
+   ```
+   Library scan finished: 812 videos; 0 written, 640 would be written (dry run), 97 not on Jimaku, 75 skipped (already have one, specials, waiting), 0 failed.
+   ```
+
+   **Stop library scan** drops what the scan still has queued.
+5. When the dry-run lines look right, turn **Dry run** off, save, and press
+   **Scan whole library** again.
+
+Jellyfin sees a new sidecar at its next library scan. With Shokofin's
+virtual file system, the sidecar is linked next to the video's link when the
+VFS is rebuilt (also at a library scan).
+
+### Settings
+
+| Setting | Default | |
+|---|---|---|
+| Enabled | on | Handle files as Shoko recognises or moves them. The buttons work either way. |
+| Jimaku API key | | Masked. Without it nothing is fetched. |
+| Dry run | **on** | Search and log; download and write nothing. |
+| Preferred formats | `ass,srt` | Best first. Only ass, ssa and srt are understood. |
+| Skip files with an embedded Japanese track | on | Text tracks only. |
+| Use ZIP archives | on | |
+| Language tag | `ja` | `video.ja.ass`. Jellyfin reads `ja`, `jpn` or `jp` as Japanese. |
+| Wait after import (seconds) | 120 | Each new event for a video restarts the wait. |
+| Jimaku requests per minute | 20 | Jimaku allows 25 a minute per address. |
+| AniList: Mappings URL | anibridge-mappings v3 `mappings.min.json` | |
+| AniList: Refresh mappings after (hours) | 24 | |
+| AniList: Use Shoko's AniList links | on | |
+
+## Waiting for the renamer
+
+Shoko moves a newly recognised file out of a drop folder after its release
+is saved. The plugin waits the settle time after the last event for a
+video. A file that still sits in a **drop source** folder then waits longer,
+since Shoko's renamer is expected to move it; the move event queues it again.
+If no move comes (relocation is off), the subtitle is written where the file
+is after three waits of 5 minutes; Shoko moves it along with the video if the video is
+moved later.
+
+A file not linked to an episode yet (its anime still being fetched from
+AniDB) is tried again every 10 minutes, six times.
+
+## Jimaku's rules
+
+- The API needs an API key from a free account, sent as the
+  `Authorization` header.
+- It is rate limited per IP address: 25 requests a minute. The plugin keeps
+  to its own pace (20 by default), reads Jimaku's `x-ratelimit-*` headers,
+  waits as a 429 asks, and retries server and network errors a few times.
+- Jimaku asks API users to send a descriptive `User-Agent`; the plugin sends
+  `shoko-plugin-jimaku/<version>` with this repository's address.
+- Downloads need no key, and none is sent with them.
+
+## Rate limits and failures
+
+- Searches and file lists are cached (6 hours and 1 hour), so a scan asks
+  once per series.
+- A refused API key is logged once; nothing more is asked of Jimaku until
+  the key is changed.
+- Other failures are logged and the video is tried again after 30 minutes,
+  three times in all.
+- Nothing is ever thrown back into Shoko.
+
+## Building
+
+The plugin needs the .NET 10 SDK. `dotnet.sh` runs it in Docker
+(`mcr.microsoft.com/dotnet/sdk:10.0`) as the current user.
+
+```sh
+./dotnet.sh build Shoko.Plugin.Jimaku.slnx -c Release
+./dotnet.sh test tests/Shoko.Plugin.Jimaku.Tests
+./dotnet.sh publish source/Shoko.Plugin.Jimaku -c Release -r linux-x64 --self-contained false -o out/linux-x64
+```
+
+If Docker runs on a host that sees this folder at another path, set
+`HOST_ROOT` (this folder) and `HOST_NUGET` (a NuGet cache folder) to their
+host paths.
+
+The tests never contact Jimaku. A fake HTTP handler stands in for it, and
+every file is written to a temporary folder.
+
+## Installing
+
+1. Stop Shoko.
+2. Copy the contents of `out/linux-x64/` into Shoko's data folder, under
+   `plugins/Jimaku/`. For the Docker image, this is
+   `/home/shoko/.shoko/Shoko.CLI/plugins/Jimaku/`.
+3. Start Shoko. The log lists `Initialized plugin "Jimaku Subtitles"`.
+4. Set the API key as above. Dry run stays on until you turn it off.
+
+## License
+
+GPL-3.0-only. See [COPYING](COPYING).
