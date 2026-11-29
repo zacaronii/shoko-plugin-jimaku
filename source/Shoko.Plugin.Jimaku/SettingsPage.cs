@@ -373,7 +373,7 @@ public class SettingsPageController : ControllerBase
           $("filter").addEventListener("input", renderReport);
           $("reportBox").addEventListener("toggle", function () { if ($("reportBox").open && Date.now() - lastRowsAt > 15000) loadReport(true).catch(function (e) { fail(e.message); }); });
 
-          if (!key) { $("status").textContent = ""; fail("Open this page from Shoko's Web UI while signed in (or add ?apikey=YOUR_KEY to the address)."); return; }
+          if (!key) { $("status").textContent = ""; fail("Open this page from Shoko's Web UI while signed in."); return; }
           loadSettings().then(function () { return settings && g(settings, "ApiKeySet") ? loadReport(true) : null; }).catch(function (e) { $("status").textContent = ""; fail(e.message); });
         })();
         </script>
