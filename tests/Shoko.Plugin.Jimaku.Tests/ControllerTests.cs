@@ -96,4 +96,18 @@ public class ControllerTests
         Assert.False(store.Saved.SkipIfEmbeddedJapanese);
         Assert.False(store.Saved.UseArchives);
     }
+
+    [Fact]
+    public void ANonAdminIsRefusedScanUndoAndSettingsSave()
+    {
+        var store = new Store();
+        var controller = Controller(store, admin: false);
+
+        Assert.IsType<ForbidResult>(controller.Scan().Result);
+        Assert.IsType<ForbidResult>(controller.Undo().Result);
+        Assert.IsType<ForbidResult>(controller.UndoSeries(100).Result);
+        Assert.IsType<ForbidResult>(controller.Save(new JimakuSettingsUpdate { DryRun = false, ApiKey = "stolen" }));
+
+        Assert.Equal(0, store.Saves);
+    }
 }
