@@ -13,5 +13,26 @@
     "jimaku",
     "sidecar"
   ],
-  "releases": []
+  "is_meta": false,
+  "releases": [
+    {
+      "version": "0.2.1",
+      "tag": "v0.2.1",
+      "released_at": "2026-11-30T11:17:10.8601485Z",
+      "channel": "Stable",
+      "release_notes": "Jimaku 0.2.1: first public release (early; starts off and in dry run)",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/zacaronii/shoko-plugin-jimaku/releases/download/v0.2.1/Jimaku-v0.2.1-any.zip",
+          "checksum": "sha256:eece85378af30c23da3870490b848ac5c51db873f4ddf783d968625e7ab99087",
+          "packed_size": 224421,
+          "unpacked_size": 747230
+        }
+      ]
+    }
+  ]
 }
