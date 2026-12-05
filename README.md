@@ -10,6 +10,8 @@ files when Shoko moves a video, and can delete them all again. **Dry run is
 on** until you turn it off: the log then says which file it would write,
 and where, without downloading anything.
 
+**Requires Shoko Server 6.0 or later.** Tested on Shoko Server 6.0.1.
+
 > **Early release.** This plugin is new. It starts off and in dry run: with
 > **Enabled** off it handles no new files, and with **Dry run** on a scan only
 > reports what it would write. Run **Scan whole library** in dry run and check
