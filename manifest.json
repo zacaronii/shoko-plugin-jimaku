@@ -6,6 +6,8 @@
   "namespace": "jimaku",
   "authors": "zacaronii",
   "repository_url": "https://github.com/zacaronii/shoko-plugin-jimaku",
+  "thumbnail_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/main/source/Shoko.Plugin.Jimaku/Assets/thumbnail.svg",
+  "icon_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/main/source/Shoko.Plugin.Jimaku/Assets/icon.svg",
   "tags": [
     "service-registration",
     "subtitles",
