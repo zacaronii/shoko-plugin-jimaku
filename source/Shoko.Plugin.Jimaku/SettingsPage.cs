@@ -89,6 +89,13 @@ public class SettingsPageController : ControllerBase
             <div id="undoConfirm" class="confirm" hidden><p>Delete every subtitle file this plugin wrote that is still unchanged? Files changed since, and your own files, are kept. The next scan fetches them again unless the series are excluded.</p><button type="button" id="undoYes" class="danger">Yes, delete them</button><button type="button" id="undoNo">Cancel</button></div>
             <div class="bar" id="barBox" hidden><div id="bar"></div></div>
             <p id="result" class="muted"></p>
+            <h3>Subtitle names</h3>
+            <p class="muted">When another tool renamed videos after their subtitles were written, the subtitles no longer match. Check lists, per subtitle the plugin wrote, whether its video moved; Repair renames those subtitles to the video's new name. Nothing is deleted or overwritten, and your own subtitle files are never touched.</p>
+            <button type="button" id="repairCheck">Check subtitle names (dry run)</button>
+            <button type="button" id="repair">Repair subtitle names</button>
+            <div id="repairConfirm" class="confirm" hidden><p>Rename the subtitles this plugin wrote whose video was renamed, to match the video? A file already at a new name is never overwritten.</p><button type="button" id="repairYes" class="primary">Yes, rename them</button><button type="button" id="repairNo">Cancel</button></div>
+            <p id="repairSummary" class="muted"></p>
+            <table id="repairList"></table>
           </div>
 
           <form class="card" id="settings" hidden>
@@ -220,6 +227,34 @@ public class SettingsPageController : ControllerBase
             $("undoConfirm").hidden = true; $("undo").hidden = false; fail(""); say("…");
             req("POST", "/undo").then(function (b) { say(g(b, "Message")); return loadReport(true); }).catch(function (e) { say(""); fail(e.message); });
           });
+
+          // Subtitle names.
+          var repairLabels = { "repaired": "renamed", "fine": "fine", "orphaned": "orphaned", "conflict": "conflict", "missing": "missing" };
+          function renderRepair(r) {
+            var list = $("repairList"); list.textContent = "";
+            if (!r) { $("repairSummary").textContent = ""; return; }
+            var counts = g(r, "Counts") || {}, dry = !!g(r, "DryRun"), parts = [];
+            ["repaired", "conflict", "orphaned", "missing", "fine"].forEach(function (k) {
+              var n = g(counts, k) || counts[k] || 0;
+              if (n) parts.push(n + " " + (k === "repaired" && dry ? "to rename" : repairLabels[k]));
+            });
+            $("repairSummary").textContent = (dry ? "Check (dry run), " : "Repair, ") + when(g(r, "At")) + ": " + (parts.join(" · ") || "no subtitles written yet") + ".";
+            (g(r, "Items") || []).filter(function (i) { return g(i, "Status") !== "fine"; }).forEach(function (i) {
+              var tr = el("tr"), st = g(i, "Status");
+              tr.appendChild(el("td", st === "repaired" && dry ? "to rename" : repairLabels[st] || st, "st " + (st === "conflict" || st === "orphaned" ? "warn" : st === "repaired" ? "ok" : "muted")));
+              tr.appendChild(el("td", (g(i, "Title") || "video " + g(i, "VideoID")) + (g(i, "Episode") ? " " + g(i, "Episode") : ""), "ep"));
+              tr.appendChild(el("td", g(i, "Path") + (g(i, "Target") ? " → " + g(i, "Target") : "") + " (" + g(i, "Reason") + ")", "file"));
+              list.appendChild(tr);
+            });
+          }
+          function runRepair(dry) {
+            fail(""); $("repairSummary").textContent = "…";
+            req("POST", "/repair?dryRun=" + dry).then(function (r) { renderRepair(r); return dry ? null : loadReport(true); }).catch(function (e) { $("repairSummary").textContent = ""; fail(e.message); });
+          }
+          $("repairCheck").addEventListener("click", function () { runRepair(true); });
+          $("repair").addEventListener("click", function () { $("repairConfirm").hidden = false; $("repair").hidden = true; });
+          $("repairNo").addEventListener("click", function () { $("repairConfirm").hidden = true; $("repair").hidden = false; });
+          $("repairYes").addEventListener("click", function () { $("repairConfirm").hidden = true; $("repair").hidden = false; runRepair(false); });
 
           // Report.
           var statuses = [["failed", "failed"], ["not-found", "not on Jimaku"], ["skipped", "skipped"], ["written", "written"], ["would-write", "would write"], ["has-japanese", "already had one"]];
@@ -385,7 +420,7 @@ public class SettingsPageController : ControllerBase
           $("reportBox").addEventListener("toggle", function () { if ($("reportBox").open && Date.now() - lastRowsAt > 15000) loadReport(true).catch(function (e) { fail(e.message); }); });
 
           if (!key) { $("status").textContent = ""; fail("Open this page from Shoko's Web UI while signed in."); return; }
-          loadSettings().then(function () { return settings && g(settings, "ApiKeySet") ? loadReport(true) : null; }).catch(function (e) { $("status").textContent = ""; fail(e.message); });
+          loadSettings().then(function () { return settings && g(settings, "ApiKeySet") ? loadReport(true).then(function () { return req("GET", "/repair").then(function (r) { renderRepair(r && g(r, "Items") ? r : null); }); }) : null; }).catch(function (e) { $("status").textContent = ""; fail(e.message); });
         })();
         </script>
         </body>

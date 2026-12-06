@@ -18,4 +18,12 @@ public class PageTests
         Assert.Contains("/respect-embedded", SettingsPageController.Html, StringComparison.Ordinal);
         Assert.Contains("AlwaysFetchSeries", SettingsPageController.Html, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ThePageHasTheRepairButtons_DryRunFirst()
+    {
+        Assert.Contains("/repair?dryRun=", SettingsPageController.Html, StringComparison.Ordinal);
+        Assert.Contains("Check subtitle names (dry run)", SettingsPageController.Html, StringComparison.Ordinal);
+        Assert.Contains("repairConfirm", SettingsPageController.Html, StringComparison.Ordinal);
+    }
 }

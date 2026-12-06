@@ -103,6 +103,8 @@ public partial class Plugin : IPlugin<JimakuConfiguration>, IPluginServiceRegist
         serviceCollection.AddSingleton<ReportService>();
         serviceCollection.AddSingleton<SubtitleQueue>();
         serviceCollection.AddHostedService(provider => provider.GetRequiredService<SubtitleQueue>());
+        serviceCollection.AddSingleton<SubtitleRepair>();
+        serviceCollection.AddHostedService(provider => provider.GetRequiredService<SubtitleRepair>());
     }
 
     private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
