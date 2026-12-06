@@ -107,6 +107,7 @@ public class SettingsPageController : ControllerBase
             </div>
             <label class="field"><span>Formats, best first</span><input id="formats" type="text" autocomplete="off"></label>
             <label class="field"><span>Never fetch for these series (AniDB anime IDs; also set from the report's rows)</span><textarea id="excluded" placeholder="e.g. 7729, 10407"></textarea></label>
+            <label class="field"><span>Always fetch, even with an embedded Japanese track (AniDB anime IDs; also set with the report's Fetch anyway button)</span><textarea id="alwaysFetch" placeholder="e.g. 7729, 10407"></textarea></label>
             <details class="more">
               <summary>More</summary>
               <div class="grid">
@@ -175,6 +176,7 @@ public class SettingsPageController : ControllerBase
             $("skipEmbedded").checked = !!g(s, "SkipIfEmbeddedJapanese"); $("useArchives").checked = !!g(s, "UseArchives");
             $("formats").value = g(s, "PreferredFormats") || "";
             $("excluded").value = (g(s, "ExcludedSeries") || []).join(", ");
+            $("alwaysFetch").value = (g(s, "AlwaysFetchSeries") || []).join(", ");
             $("languageTag").value = g(s, "LanguageTag") || "";
             $("settleSeconds").value = g(s, "SettleSeconds");
             $("requestsPerMinute").value = g(s, "RequestsPerMinute");
@@ -199,7 +201,7 @@ public class SettingsPageController : ControllerBase
             ev.preventDefault(); fail("");
             req("PUT", "", { Enabled: $("enabled").checked, DryRun: $("dryRun").checked, ApiKey: $("apiKey").value,
               SkipIfEmbeddedJapanese: $("skipEmbedded").checked, UseArchives: $("useArchives").checked, PreferredFormats: $("formats").value,
-              ExcludedSeries: ids($("excluded").value), LanguageTag: $("languageTag").value, SettleSeconds: num("settleSeconds"),
+              ExcludedSeries: ids($("excluded").value), AlwaysFetchSeries: ids($("alwaysFetch").value), LanguageTag: $("languageTag").value, SettleSeconds: num("settleSeconds"),
               RequestsPerMinute: num("requestsPerMinute"), MappingsUrl: $("mappingsUrl").value, MappingsRefreshHours: num("mappingsRefreshHours"),
               UseShokoLinks: $("useShokoLinks").checked })
               .then(function () { $("saved").hidden = false; setTimeout(function () { $("saved").hidden = true; }, 2000); return loadSettings(); })
@@ -267,7 +269,8 @@ public class SettingsPageController : ControllerBase
               var n = rowCounts(r);
               Object.keys(n).forEach(function (k) { totals[k] = (totals[k] || 0) + n[k]; });
               if (g(r, "Excluded")) excludedCount++;
-              return { r: r, n: n, title: String(g(r, "Title") || ""), rank: rank(n), excluded: !!g(r, "Excluded") };
+              var embedded = (g(r, "Episodes") || []).some(function (e) { return g(e, "Skip") === "embedded"; });
+              return { r: r, n: n, title: String(g(r, "Title") || ""), rank: rank(n), excluded: !!g(r, "Excluded"), alwaysFetch: !!g(r, "AlwaysFetch"), embedded: embedded };
             });
             if (shownKind !== "all" && !(shownKind === "excluded" ? excludedCount : totals[shownKind])) shownKind = "all";
             var bar = $("kinds"); bar.textContent = "";
@@ -298,6 +301,7 @@ public class SettingsPageController : ControllerBase
             s.appendChild(el("strong", x.title));
             statuses.forEach(function (st) { if (x.n[st[0]]) s.appendChild(el("span", x.n[st[0]] + " " + labels[st[0]], "chip " + st[0])); });
             if (x.excluded) s.appendChild(el("span", "excluded", "chip excluded"));
+            if (x.alwaysFetch) s.appendChild(el("span", "fetch anyway", "chip"));
             d.appendChild(s);
             var body = el("div", null, "body");
             if (id > 0) {
@@ -317,6 +321,12 @@ public class SettingsPageController : ControllerBase
               var ex = el("button", x.excluded ? "Include again" : "Exclude (never fetch)", "small"); ex.type = "button";
               ex.addEventListener("click", function () { seriesAction(key, x.excluded ? "/include" : "/exclude", true); });
               actions.appendChild(ex);
+              if (x.embedded || x.alwaysFetch) {
+                var fa = el("button", x.alwaysFetch ? "Count embedded track again" : "Fetch anyway", "small"); fa.type = "button";
+                fa.title = x.alwaysFetch ? "Skip this show's files that have an embedded Japanese track again." : "Ignore this show's embedded Japanese tracks (an English track labelled Japanese) and look on Jimaku now.";
+                fa.addEventListener("click", function () { seriesAction(key, x.alwaysFetch ? "/respect-embedded" : "/fetch-anyway", true); });
+                actions.appendChild(fa);
+              }
               body.appendChild(actions);
               if (confirmSeries === key) {
                 var c = el("div", null, "confirm");
@@ -339,6 +349,7 @@ public class SettingsPageController : ControllerBase
                 if (st === "written" && g(e, "Earlier")) label = "written earlier";
                 tr.appendChild(el("td", label, "st " + (st === "failed" ? "bad" : st === "written" ? "ok" : st === "not-found" ? "warn" : st === "would-write" ? "" : "muted")));
                 var detail = g(e, "File") ? g(e, "File") + (st === "written" && g(e, "Earlier") ? " (" + g(e, "Reason") + ")" : "") : (g(e, "Reason") || "");
+                if (g(e, "Note")) detail += (detail ? "; " : "") + g(e, "Note");
                 tr.appendChild(el("td", detail, "file"));
                 t.appendChild(tr);
               });

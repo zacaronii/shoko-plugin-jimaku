@@ -61,6 +61,9 @@ public sealed class ReportItem
     /// <summary>The Jimaku file used, or that would be used.</summary>
     public string? File { get; set; }
 
+    /// <summary>A note beside the result: why an embedded Japanese track did not count.</summary>
+    public string? Note { get; set; }
+
     /// <summary>When it was handled.</summary>
     public DateTimeOffset At { get; set; }
 }
@@ -311,6 +314,9 @@ public sealed class EpisodeRow
     /// <summary>The Jimaku file used, or that would be used.</summary>
     public string? File { get; set; }
 
+    /// <summary>A note beside the result: why an embedded Japanese track did not count.</summary>
+    public string? Note { get; set; }
+
     /// <summary>When it was handled or written.</summary>
     public DateTimeOffset? At { get; set; }
 
@@ -330,6 +336,9 @@ public sealed class SeriesRow
     /// <summary>Whether it is on the never-fetch list.</summary>
     public bool Excluded { get; set; }
 
+    /// <summary>Whether it is fetched for even with an embedded Japanese track.</summary>
+    public bool AlwaysFetch { get; set; }
+
     /// <summary>Subtitle files the plugin wrote for it that still exist.</summary>
     public int PluginFiles { get; set; }
 
@@ -348,10 +357,12 @@ public static class SeriesReport
 
     /// <summary>
     /// The rows: each series of the scan, of the written subtitles and of
-    /// the never-fetch list, in no particular order (the page sorts).
+    /// the never-fetch and always-fetch lists, in no particular order (the
+    /// page sorts).
     /// </summary>
-    public static List<SeriesRow> Build(ScanRecord? scan, IReadOnlyList<SidecarRecord> records, IReadOnlyCollection<int> excluded, ILibraryLookup? lookup)
+    public static List<SeriesRow> Build(ScanRecord? scan, IReadOnlyList<SidecarRecord> records, IReadOnlyCollection<int> excluded, ILibraryLookup? lookup, IReadOnlyCollection<int>? alwaysFetch = null)
     {
+        alwaysFetch ??= [];
         var rows = new Dictionary<int, SeriesRow>();
         SeriesRow Row(int anidb, string? title)
         {
@@ -362,6 +373,7 @@ public static class SeriesReport
                     AnidbAnimeID = anidb,
                     Title = anidb is 0 ? NoSeriesTitle : string.IsNullOrWhiteSpace(title) ? $"AniDB {anidb}" : title,
                     Excluded = anidb > 0 && excluded.Contains(anidb),
+                    AlwaysFetch = anidb > 0 && alwaysFetch.Contains(anidb),
                 };
                 rows[anidb] = row;
             }
@@ -391,6 +403,7 @@ public static class SeriesReport
                 Skip = item.Skip,
                 Reason = item.Reason,
                 File = item.File,
+                Note = item.Note,
                 At = item.At,
             };
 
@@ -425,7 +438,7 @@ public static class SeriesReport
                 });
         }
 
-        foreach (var anidb in excluded.Where(id => id > 0 && !rows.ContainsKey(id)))
+        foreach (var anidb in excluded.Concat(alwaysFetch).Where(id => id > 0 && !rows.ContainsKey(id)))
             Row(anidb, lookup?.SeriesTitle(anidb));
 
         foreach (var row in rows.Values)

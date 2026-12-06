@@ -120,6 +120,70 @@ public class ServiceTests
     }
 
     [Fact]
+    public async Task EmbeddedTrackLabelledJapanese_WithEnglishText_IsFetchedFor_WithANote()
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));
+        var video = h.Library.Video("Test Show - 01.mkv");
+        var lines = new[] { "Where are you going?", "I told you, it's not like that.", "We have to hurry.", "Is that what you think?", "Don't worry about it.", "The festival is tomorrow.", "What are you doing here?", "You forgot your umbrella.", "Let's go, we're late.", "I can't believe it." };
+        File.WriteAllBytes(video, Mkv.File([new(2, 222, "S_TEXT/ASS")], lines.Select((l, i) => new Mkv.Line(2, TimeSpan.FromSeconds(10 * i), Mkv.Ass(i, l)))));
+        var track = new EmbeddedTrack(2, "222", null, "ass ass s_text/ass");
+
+        var result = await h.Run(Harness.Job(video, tracks: [track]));
+
+        Assert.Equal(Outcome.Written, result.Outcome);
+        Assert.Equal("embedded track is labelled Japanese but its text is English", result.Note);
+        Assert.True(File.Exists(Sidecars.TargetPath(video, "ja", "ass")));
+    }
+
+    [Fact]
+    public async Task EmbeddedTrackWithJapaneseText_OrUnreadable_StillSkips()
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));
+        var video = h.Library.Video("Test Show - 01.mkv");
+        var track = new EmbeddedTrack(2, null, null, "ass ass s_text/ass");
+
+        // The library's stand-in video is no real Matroska file: the label is trusted.
+        var result = await h.Run(Harness.Job(video, tracks: [track]));
+
+        Assert.Equal((Outcome.Skipped, SkipReason.Embedded), (result.Outcome, result.Skip));
+        Assert.Null(result.Note);
+        Assert.Empty(h.Jimaku.Requests);
+    }
+
+    [Fact]
+    public async Task EmbeddedTrackTitledEnglish_IsFetchedFor()
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));
+        h.Config.DryRun = true;
+        var video = h.Library.Video("Test Show - 01.mkv");
+
+        var result = await h.Run(Harness.Job(video, tracks: [new EmbeddedTrack(3, null, "English", "pgs?")]));
+
+        Assert.Equal(Outcome.DryRun, result.Outcome);
+        Assert.Equal(EmbeddedTrackCheck.TitleNote, result.Note);
+    }
+
+    [Fact]
+    public async Task AlwaysFetchSeries_IgnoresTheEmbeddedTrack_ButNotTheNeverFetchList()
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));
+        var video = h.Library.Video("Test Show - 01.mkv");
+        h.Config.AlwaysFetchSeries = [10];
+
+        var result = await h.Run(Harness.Job(video, embedded: true));
+        Assert.Equal(Outcome.Written, result.Outcome);
+        Assert.Equal(SubtitleService.AlwaysFetchNote, result.Note);
+
+        // Another series is still skipped.
+        var other = h.Library.Video("Other - 01.mkv");
+        Assert.Equal(Outcome.Skipped, (await h.Run(Harness.Job(other, anidb: 11, embedded: true))).Outcome);
+
+        // Excluded wins.
+        h.Config.ExcludedSeries = [10];
+        Assert.Equal(SkipReason.Excluded, (await h.Run(Harness.Job(video, embedded: true))).Skip);
+    }
+
+    [Fact]
     public async Task DeletedByTheUser_IsNotFetchedAgain()
     {
         using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));

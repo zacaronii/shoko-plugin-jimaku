@@ -31,6 +31,7 @@ public sealed record VideoLocation(string Path, bool AwaitingRelocation);
 /// <param name="HasEmbeddedJapanese">Shoko's media info shows a Japanese text track inside the file.</param>
 /// <param name="ReleaseGroup">The release group's names, when known.</param>
 /// <param name="Source">Where the video was ripped from (<see cref="SubtitlePicker.SourceOf"/>'s values), when known.</param>
+/// <param name="EmbeddedJapanese">The embedded text tracks labelled Japanese, to check they really are; when null, the label is trusted.</param>
 public sealed record VideoJob(
     int VideoID,
     string Title,
@@ -40,7 +41,8 @@ public sealed record VideoJob(
     IReadOnlyList<VideoLocation> Locations,
     bool HasEmbeddedJapanese,
     IReadOnlyList<string> ReleaseGroup,
-    string? Source = null
+    string? Source = null,
+    IReadOnlyList<EmbeddedTrack>? EmbeddedJapanese = null
 );
 
 /// <summary>
@@ -119,6 +121,7 @@ public static class ShokoAdapter
             ? new[] { releaseGroup.Name, releaseGroup.ShortName }.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList()
             : [];
 
+        var embedded = EmbeddedJapaneseTracks(video.MediaInfo);
         return new(DescribeStatus.Ready, new VideoJob(
             video.LocalID,
             TitleOf(series),
@@ -126,9 +129,10 @@ public static class ShokoAdapter
             episode.EpisodeNumber,
             GetLinkedAnilistIDs(series),
             locations,
-            HasEmbeddedJapanese(video.MediaInfo),
+            embedded.Count > 0,
             group,
-            SourceOf(video.ReleaseInfo?.Source) ?? SubtitlePicker.SourceOf(locations[0].Path)
+            SourceOf(video.ReleaseInfo?.Source) ?? SubtitlePicker.SourceOf(locations[0].Path),
+            embedded
         ), string.Empty, null, anidb, title, label);
     }
 
@@ -167,7 +171,21 @@ public static class ShokoAdapter
     /// file. External tracks and picture-based tracks do not count.
     /// </summary>
     public static bool HasEmbeddedJapanese(IMediaInfo? mediaInfo)
-        => mediaInfo?.TextStreams.Any(s => !s.IsExternal && IsJapanese(s) && !IsPictureBased(s)) ?? false;
+        => EmbeddedJapaneseTracks(mediaInfo).Count > 0;
+
+    /// <summary>
+    /// The text subtitle tracks inside the file that the media info labels
+    /// Japanese. External tracks and picture-based tracks are left out.
+    /// </summary>
+    public static IReadOnlyList<EmbeddedTrack> EmbeddedJapaneseTracks(IMediaInfo? mediaInfo)
+        => mediaInfo is null
+            ? []
+            : [.. mediaInfo.TextStreams
+                .Where(s => !s.IsExternal && IsJapanese(s) && !IsPictureBased(s))
+                .Select(s => new EmbeddedTrack(s.ID, s.UID, s.Title, CodecOf(s)))];
+
+    private static string CodecOf(ITextStream stream)
+        => string.Join(' ', stream.Codec.Simplified, stream.Codec.Name, stream.Codec.Raw).ToLowerInvariant();
 
     private static bool IsJapanese(ITextStream stream)
         => stream.Language is TitleLanguage.Japanese
@@ -175,7 +193,7 @@ public static class ShokoAdapter
 
     private static bool IsPictureBased(ITextStream stream)
     {
-        var codec = string.Join(' ', stream.Codec.Simplified, stream.Codec.Name, stream.Codec.Raw).ToLowerInvariant();
+        var codec = CodecOf(stream);
         return PictureCodecs.Any(codec.Contains);
     }
 

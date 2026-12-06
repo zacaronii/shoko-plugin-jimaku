@@ -9,7 +9,7 @@ namespace Shoko.Plugin.Jimaku;
 /// <summary>
 /// The page's report and per-series actions: builds the report from the
 /// last scan and the list of written subtitles, undoes one series, and keeps
-/// the never-fetch list.
+/// the never-fetch and always-fetch lists.
 /// </summary>
 public sealed class ReportService
 {
@@ -42,7 +42,8 @@ public sealed class ReportService
     public (ScanRecord? Scan, List<SeriesRow> Series) Build()
     {
         var scan = _store.Snapshot();
-        return (scan, SeriesReport.Build(scan, _records.All, _config().ExcludedSeries ?? [], _lookup));
+        var config = _config();
+        return (scan, SeriesReport.Build(scan, _records.All, config.ExcludedSeries ?? [], _lookup, config.AlwaysFetchSeries ?? []));
     }
 
     /// <summary>
@@ -82,12 +83,22 @@ public sealed class ReportService
 
     /// <summary>Puts a series on, or takes it off, the never-fetch list. Answers whether it was saved.</summary>
     public bool SetExcluded(int anidbAnimeID, bool excluded)
+        => SetListed(c => c.ExcludedSeries, (c, list) => c.ExcludedSeries = list, anidbAnimeID, excluded);
+
+    /// <summary>
+    /// Puts a series on, or takes it off, the always-fetch list (fetched for
+    /// even with an embedded Japanese track). Answers whether it was saved.
+    /// </summary>
+    public bool SetAlwaysFetch(int anidbAnimeID, bool alwaysFetch)
+        => SetListed(c => c.AlwaysFetchSeries, (c, list) => c.AlwaysFetchSeries = list, anidbAnimeID, alwaysFetch);
+
+    private bool SetListed(Func<JimakuConfiguration, List<int>?> get, Action<JimakuConfiguration, List<int>> set, int anidbAnimeID, bool listed)
     {
         var c = _config();
-        var list = new SortedSet<int>((c.ExcludedSeries ?? []).Where(id => id > 0));
-        if (excluded ? !list.Add(anidbAnimeID) : !list.Remove(anidbAnimeID))
+        var list = new SortedSet<int>((get(c) ?? []).Where(id => id > 0));
+        if (listed ? !list.Add(anidbAnimeID) : !list.Remove(anidbAnimeID))
             return true;
-        c.ExcludedSeries = [.. list];
+        set(c, [.. list]);
         return _save(c);
     }
 }

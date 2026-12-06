@@ -449,6 +449,7 @@ public sealed class SubtitleQueue : BackgroundService
                     Skip = result.Outcome is Outcome.Skipped or Outcome.Retry && result.Skip is not SkipReason.HasJapanese ? result.Skip ?? SkipReason.Other : null,
                     Reason = result.Message,
                     File = result.File,
+                    Note = result.Note,
                     At = _time.GetUtcNow(),
                 });
             }

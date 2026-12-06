@@ -252,6 +252,47 @@ public class ReportTests
     }
 
     [Fact]
+    public async Task FetchAnyway_PutsTheSeriesOnTheAlwaysFetchList_AndTheReportNotesIt()
+    {
+        using var s = new Setup();
+        s.Standard();
+        s.Ready(4, 20, "Other Show/Other Show - 02.mkv", 2, embedded: true);
+        s.H.Jimaku.Files[8]["Other Show - 02.ass"] = Subs.Ass("o2");
+        s.Queue.StartBackfill();
+        await s.Run();
+        Assert.Equal(SkipReason.Embedded, s.Store.Snapshot()!.Items.Single(i => i.VideoID == 4).Skip);
+
+        Assert.True(s.Report.SetAlwaysFetch(20, true));
+        Assert.Equal([20], s.H.Config.AlwaysFetchSeries);
+        s.Queue.QueueSeries(20);
+        await s.Run();
+
+        var four = s.Store.Snapshot()!.Items.Single(i => i.VideoID == 4);
+        Assert.Equal((ReportStatus.Written, SubtitleService.AlwaysFetchNote), (four.Status, four.Note));
+        var row = s.Report.Build().Series.Single(r => r.AnidbAnimeID == 20);
+        Assert.True(row.AlwaysFetch);
+        Assert.Equal(SubtitleService.AlwaysFetchNote, row.Episodes.Single(e => e.VideoID == 4).Note);
+        Assert.False(s.Report.Build().Series.Single(r => r.AnidbAnimeID == 10).AlwaysFetch);
+
+        // On again is no change; off again saves.
+        var saves = s.Saves;
+        Assert.True(s.Report.SetAlwaysFetch(20, true));
+        Assert.Equal(saves, s.Saves);
+        Assert.True(s.Report.SetAlwaysFetch(20, false));
+        Assert.Empty(s.H.Config.AlwaysFetchSeries);
+    }
+
+    [Fact]
+    public void AlwaysFetchSeries_HaveARow_EvenWithoutVideos()
+    {
+        using var s = new Setup();
+        s.H.Config.AlwaysFetchSeries = [30];
+
+        var row = Assert.Single(s.Report.Build().Series);
+        Assert.Equal(("Third Show", true, false), (row.Title, row.AlwaysFetch, row.Excluded));
+    }
+
+    [Fact]
     public async Task StoppedScan_IsMarkedStopped()
     {
         using var s = new Setup();

@@ -64,7 +64,16 @@ renamer has moved it first), then:
      `video.jpn.srt`, `video_japanese.ass`, `video [jp].srt`, …);
    - Shoko's media info shows a Japanese **text** track inside the file
      (picture-based tracks such as PGS do not count; this check can be
-     turned off);
+     turned off). Some older releases label their English track Japanese,
+     so a track does not count when its title says English, or when it is
+     an ASS, SSA, SRT or WebVTT track in an MKV file and a sample of its
+     lines (up to 60, from the first 20 minutes, without karaoke, drawings
+     and styling) is less than 20% kana and kanji. The plugin reads those
+     lines out of the file itself; no other tool is needed. A track it
+     cannot read (another container, too few lines) is trusted. The report
+     then says "embedded track is labelled Japanese but its text is
+     English". For a series it still gets wrong, **Fetch anyway** (below)
+     ignores its embedded tracks;
    - the plugin wrote a subtitle for it before and you deleted it.
 
    Only regular episodes are handled. Specials, credits, trailers and files
@@ -204,6 +213,10 @@ Jellyfin sees a new sidecar at its next library scan. With Shokofin's
 virtual file system, the sidecar is linked next to the video's link when the
 VFS is rebuilt (also at a library scan).
 
+**Plex with ShokoRelay:** ShokoRelay builds its own folder of links for
+Plex, so a new sidecar shows up in Plex only after ShokoRelay's VFS is
+rebuilt, then a Plex library scan.
+
 ### The plugin's page
 
 Shoko 6's Web UI has no settings page for plugins, so the plugin has its own
@@ -218,7 +231,9 @@ page (in the Web UI's plugin pages, for admins):
   by name. A row opens to its episodes (the Jimaku file used, or why not)
   and three buttons: **Re-check this show** (queues its videos now, following
   the dry-run setting), **Undo this show**, and **Exclude** / **Include
-  again**. Subtitles written earlier (by imports or older scans) show too,
+  again**. A show with a video skipped for an embedded Japanese track also
+  has **Fetch anyway**: it puts the show on the always-fetch list and
+  re-checks it (**Count embedded track again** takes it off). Subtitles written earlier (by imports or older scans) show too,
   from `written-subtitles.json`. The last scan is kept in `last-scan.json`
   beside it.
 
@@ -233,6 +248,7 @@ page (in the Web UI's plugin pages, for admins):
 | Skip files with an embedded Japanese track | on | Text tracks only. |
 | Use ZIP archives | on | |
 | Never fetch for these series | empty | AniDB anime IDs; skipped with the reason "excluded". Set from the report's rows or as a list. |
+| Always fetch, even with an embedded Japanese track | empty | AniDB anime IDs whose embedded Japanese tracks are ignored. Set with the report's **Fetch anyway** or as a list. The never-fetch list wins. |
 | Language tag | `ja` | `video.ja.ass`. Jellyfin reads `ja`, `jpn` or `jp` as Japanese. |
 | Wait after import (seconds) | 120 | Each new event for a video restarts the wait. |
 | Jimaku requests per minute | 20 | Jimaku allows 25 a minute per address. |
@@ -295,6 +311,10 @@ every file is written to a temporary folder.
 
 ## Changes
 
+- **0.3.0**: an embedded track labelled Japanese whose text is not (read
+  out of MKV files), or whose title says English, no longer skips the
+  file; a per-series always-fetch list with a **Fetch anyway** button in
+  the report; a README note for Plex with ShokoRelay.
 - **0.2.1**: a partial settings save no longer turns the plugin off or
   resets the switches it does not name; a ZIP holding the same file name
   twice no longer fails the episode (the first is used); the mappings
