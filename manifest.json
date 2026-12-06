@@ -6,17 +6,37 @@
   "namespace": "jimaku",
   "authors": "zacaronii",
   "repository_url": "https://github.com/zacaronii/shoko-plugin-jimaku",
-  "thumbnail_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/main/source/Shoko.Plugin.Jimaku/Assets/thumbnail.svg",
-  "icon_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/main/source/Shoko.Plugin.Jimaku/Assets/icon.svg",
   "tags": [
+    "hosted-service",
     "service-registration",
     "subtitles",
     "japanese",
     "jimaku",
     "sidecar"
   ],
+  "thumbnail_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/main/source/Shoko.Plugin.Jimaku/Assets/thumbnail.svg",
+  "icon_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-jimaku/main/source/Shoko.Plugin.Jimaku/Assets/icon.svg",
   "is_meta": false,
   "releases": [
+    {
+      "version": "0.4.0",
+      "tag": "v0.4.0",
+      "released_at": "2026-12-06T13:30:10.4826588Z",
+      "channel": "Stable",
+      "release_notes": "subtitles follow videos renamed outside Shoko: **Check** and\n**Repair subtitle names** on the page (dry run first), and automatically\nwhen Shoko notices the rename.",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/zacaronii/shoko-plugin-jimaku/releases/download/v0.4.0/Jimaku-v0.4.0-any.zip",
+          "checksum": "sha256:690810a5a9efcda3d034bfc3549ea766a3a9b6f74c1d976cd26c6bce6e62a76b",
+          "packed_size": 250054,
+          "unpacked_size": 835427
+        }
+      ]
+    },
     {
       "version": "0.2.1",
       "tag": "v0.2.1",
