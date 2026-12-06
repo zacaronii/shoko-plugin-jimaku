@@ -45,6 +45,12 @@ public sealed class SidecarRecord
 
     /// <summary>The AniDB episode number; 0 in records written before 0.2.0.</summary>
     public int EpisodeNumber { get; set; }
+
+    /// <summary>The video's ED2K hash, to find it again if Shoko gives it a new ID; null in records written before 0.4.1 until a repair fills it in.</summary>
+    public string? Ed2k { get; set; }
+
+    /// <summary>The video's size in bytes, with <see cref="Ed2k"/>; 0 when not known.</summary>
+    public long FileSize { get; set; }
 }
 
 /// <summary>
@@ -183,17 +189,23 @@ public sealed class SidecarRecords
     }
 
     /// <summary>
-    /// Renames the written subtitles chosen by <paramref name="which"/> whose
-    /// video is no longer at the recorded path (renamed or moved outside
-    /// Shoko) to the video's current name, keeping what follows the old name
-    /// (<c>.ja.ass</c>). Never deletes, never overwrites, and only touches
-    /// files in this list; with <paramref name="dryRun"/>, changes nothing.
+    /// Repairs the written subtitles chosen by <paramref name="which"/>: a
+    /// subtitle whose video is no longer at the recorded path (renamed or
+    /// moved outside Shoko) is renamed to the video's current name, keeping
+    /// what follows the old name (<c>.ja.ass</c>). A video Shoko lost and
+    /// imported again under a new ID is found by its ED2K hash and size, or
+    /// as the known video beside the subtitle, and the record is re-linked;
+    /// a subtitle that was renamed by hand is found by its SHA-256 in the
+    /// folders it is likely in. Never deletes, never overwrites, and only
+    /// touches files in this list. With <paramref name="dryRun"/>, renames
+    /// and re-links nothing; only a missing hash and size of a video that
+    /// still has its ID are filled in.
     /// </summary>
-    /// <param name="videoPaths">A video's files that exist now, by Shoko's video ID; null when Shoko does not have the video.</param>
-    /// <param name="dryRun">Only list what would be renamed.</param>
+    /// <param name="finder">Shoko's videos.</param>
+    /// <param name="dryRun">Only list what would be done.</param>
     /// <param name="which">The records to look at.</param>
     /// <param name="logger">Where renames and problems are logged.</param>
-    public IReadOnlyList<RepairItem> Repair(Func<int, IReadOnlyList<string>?> videoPaths, bool dryRun, Func<SidecarRecord, bool> which, ILogger logger)
+    public IReadOnlyList<RepairItem> Repair(IVideoFinder finder, bool dryRun, Func<SidecarRecord, bool> which, ILogger logger)
     {
         lock (_lock)
         {
@@ -202,62 +214,108 @@ public sealed class SidecarRecords
             var all = Load();
             foreach (var record in all.Where(which).ToList())
             {
+                var notes = new List<string>();
                 RepairItem Item(string status, string reason, string? target = null)
-                    => new(status, record.VideoID, record.SeriesTitle, record.EpisodeNumber, record.Path, target, reason);
+                    => new(status, record.VideoID, record.SeriesTitle, record.EpisodeNumber, record.Path, target, notes.Count > 0 ? string.Join("; ", notes) + "; " + reason : reason);
 
-                var paths = videoPaths(record.VideoID);
-                if (paths is null)
+                // The video: by its ID, else by its hash and size.
+                var video = finder.ByID(record.VideoID);
+                if (video is null && !string.IsNullOrEmpty(record.Ed2k) && record.FileSize > 0 && finder.ByHash(record.Ed2k, record.FileSize) is { } byHash)
+                {
+                    video = byHash;
+                    notes.Add($"Shoko knows the video as video {byHash.VideoID} now (found by its ED2K hash)");
+                }
+
+                // The subtitle: where the list says, else a file with its content nearby.
+                var subtitle = record.Path;
+                if (!File.Exists(subtitle) && FindMovedSubtitle(record, all, video) is { } found)
+                {
+                    subtitle = found;
+                    notes.Add($"the subtitle was found at {found}");
+                }
+
+                string? videoPath = null;
+                if (video is null && File.Exists(subtitle) && VideoBeside(record, subtitle, finder) is { } beside)
+                {
+                    (video, videoPath) = beside;
+                    notes.Add($"Shoko knows the video beside it as video {beside.Video.VideoID}");
+                }
+
+                if (video is null)
                 {
                     items.Add(Item(RepairStatus.Orphaned, "Shoko no longer has this video; the subtitle is left where it is"));
                     continue;
                 }
 
-                if (paths.Contains(record.VideoPath, StringComparer.Ordinal))
+                var sameVideo = video.VideoID == record.VideoID;
+                if (sameVideo && string.IsNullOrEmpty(record.Ed2k) && !string.IsNullOrEmpty(video.Ed2k))
                 {
-                    items.Add(File.Exists(record.Path)
-                        ? Item(RepairStatus.Fine, "the video and its subtitle are where they were")
-                        : Item(RepairStatus.Missing, "the subtitle is gone; nothing to rename"));
-                    continue;
+                    // Filled in even in a dry run: it renames nothing, and lets a later repair find the video if Shoko loses its ID.
+                    record.Ed2k = video.Ed2k;
+                    record.FileSize = video.Size;
+                    changed = true;
                 }
 
-                if (paths.Count is 0)
+                if (videoPath is null)
                 {
-                    items.Add(Item(RepairStatus.Orphaned, "Shoko has no file of this video that can be reached; the subtitle is left where it is"));
-                    continue;
+                    if (video.Paths.Contains(record.VideoPath, StringComparer.Ordinal))
+                    {
+                        videoPath = record.VideoPath;
+                    }
+                    else if (video.Paths.Count is 0)
+                    {
+                        items.Add(Item(RepairStatus.Orphaned, "Shoko has no file of this video that can be reached; the subtitle is left where it is"));
+                        continue;
+                    }
+                    else
+                    {
+                        // The video's file this subtitle follows: one no other record of the video is at.
+                        var claimed = all.Where(r => r != record && r.VideoID == video.VideoID).Select(r => r.VideoPath).ToHashSet(StringComparer.Ordinal);
+                        var candidates = video.Paths.Where(p => !claimed.Contains(p)).ToList();
+                        if (candidates.Count > 1)
+                        {
+                            var oldDirectory = System.IO.Path.GetDirectoryName(record.VideoPath);
+                            var near = candidates.Where(p => string.Equals(System.IO.Path.GetDirectoryName(p), oldDirectory, StringComparison.Ordinal)).ToList();
+                            candidates = near.Count is 1 ? near : candidates;
+                        }
+
+                        if (candidates.Count is not 1)
+                        {
+                            items.Add(Item(RepairStatus.Orphaned, candidates.Count is 0
+                                ? "the video's files all have their own subtitles; the subtitle is left where it is"
+                                : "the video has several files and it is not clear which one this subtitle belongs to; it is left where it is"));
+                            continue;
+                        }
+
+                        videoPath = candidates[0];
+                    }
                 }
 
-                // The video's file this subtitle follows: one no other record of the video is at.
-                var claimed = all.Where(r => r != record && r.VideoID == record.VideoID).Select(r => r.VideoPath).ToHashSet(StringComparer.Ordinal);
-                var candidates = paths.Where(p => !claimed.Contains(p)).ToList();
-                if (candidates.Count > 1)
-                {
-                    var oldDirectory = System.IO.Path.GetDirectoryName(record.VideoPath);
-                    var near = candidates.Where(p => string.Equals(System.IO.Path.GetDirectoryName(p), oldDirectory, StringComparison.Ordinal)).ToList();
-                    candidates = near.Count is 1 ? near : candidates;
-                }
-
-                if (candidates.Count is not 1)
-                {
-                    items.Add(Item(RepairStatus.Orphaned, candidates.Count is 0
-                        ? "the video's files all have their own subtitles; the subtitle is left where it is"
-                        : "the video has several files and it is not clear which one this subtitle belongs to; it is left where it is"));
-                    continue;
-                }
-
-                var videoPath = candidates[0];
                 var target = SidecarPathFor(record, videoPath);
-                if (!File.Exists(record.Path))
+                void Commit(string path)
+                {
+                    if (dryRun)
+                        return;
+                    record.VideoID = video.VideoID;
+                    record.VideoPath = videoPath;
+                    record.Path = path;
+                    if (!string.IsNullOrEmpty(video.Ed2k))
+                    {
+                        record.Ed2k = video.Ed2k;
+                        record.FileSize = video.Size;
+                    }
+
+                    changed = true;
+                }
+
+                var update = dryRun ? "the list would be updated" : "the list is updated";
+                if (!File.Exists(subtitle))
                 {
                     if (File.Exists(target) && Sidecars.HashFile(target) == record.Sha256)
                     {
                         // Renamed along with the video by the other tool: only the list is behind.
-                        items.Add(Item(RepairStatus.Repaired, dryRun ? "already renamed along with the video; the list would be updated" : "already renamed along with the video; the list is updated", target));
-                        if (!dryRun)
-                        {
-                            record.VideoPath = videoPath;
-                            record.Path = target;
-                            changed = true;
-                        }
+                        items.Add(Item(RepairStatus.Repaired, $"already renamed along with the video; {update}", target));
+                        Commit(target);
                     }
                     else
                     {
@@ -267,13 +325,16 @@ public sealed class SidecarRecords
                     continue;
                 }
 
-                if (string.Equals(target, record.Path, StringComparison.Ordinal))
+                if (string.Equals(target, subtitle, StringComparison.Ordinal))
                 {
-                    items.Add(Item(RepairStatus.Repaired, dryRun ? "already named for the video; the list would be updated" : "already named for the video; the list is updated", target));
-                    if (!dryRun)
+                    if (sameVideo && string.Equals(videoPath, record.VideoPath, StringComparison.Ordinal) && string.Equals(subtitle, record.Path, StringComparison.Ordinal))
                     {
-                        record.VideoPath = videoPath;
-                        changed = true;
+                        items.Add(Item(RepairStatus.Fine, "the video and its subtitle are where they were"));
+                    }
+                    else
+                    {
+                        items.Add(Item(RepairStatus.Repaired, $"already named for the video; {update}", target));
+                        Commit(target);
                     }
 
                     continue;
@@ -293,16 +354,14 @@ public sealed class SidecarRecords
 
                 try
                 {
-                    File.Move(record.Path, target, overwrite: false);
-                    logger.LogInformation("Renamed the subtitle {Path} to {Target} to match its video, renamed outside Shoko.", record.Path, target);
+                    File.Move(subtitle, target, overwrite: false);
+                    logger.LogInformation("Renamed the subtitle {Path} to {Target} to match its video, renamed outside Shoko.", subtitle, target);
                     items.Add(Item(RepairStatus.Repaired, "renamed to match the video", target));
-                    record.VideoPath = videoPath;
-                    record.Path = target;
-                    changed = true;
+                    Commit(target);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    logger.LogWarning("Unable to rename the subtitle {Path} to {Target}: {Message}", record.Path, target, ex.Message);
+                    logger.LogWarning("Unable to rename the subtitle {Path} to {Target}: {Message}", subtitle, target, ex.Message);
                     items.Add(Item(File.Exists(target) ? RepairStatus.Conflict : RepairStatus.Orphaned, $"unable to rename it: {ex.Message}", target));
                 }
             }
@@ -314,26 +373,99 @@ public sealed class SidecarRecords
     }
 
     /// <summary>
+    /// The records whose video or subtitle is not where the list says: the
+    /// only ones a timed repair looks at, found by checking that the files
+    /// exist, without asking Shoko.
+    /// </summary>
+    public IReadOnlyList<SidecarRecord> Stale()
+    {
+        lock (_lock)
+            return [.. Load().Where(r => !File.Exists(r.VideoPath) || !File.Exists(r.Path))];
+    }
+
+    // A file with the subtitle's content, in the folder it was in, its
+    // video's old folder or the video's folders now, that no other record
+    // is at. Only subtitle files are read.
+    private static string? FindMovedSubtitle(SidecarRecord record, List<SidecarRecord> all, FoundVideo? video)
+    {
+        if (string.IsNullOrEmpty(record.Sha256))
+            return null;
+        var others = all.Where(r => r != record).Select(r => r.Path).ToHashSet(StringComparer.Ordinal);
+        var folders = new[] { record.Path, record.VideoPath }.Concat(video?.Paths ?? [])
+            .Select(System.IO.Path.GetDirectoryName)
+            .Where(d => !string.IsNullOrEmpty(d))
+            .Distinct(StringComparer.Ordinal);
+        foreach (var folder in folders)
+        {
+            if (!Directory.Exists(folder))
+                continue;
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(folder!).ToList();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                if (others.Contains(file) || !Sidecars.SubtitleExtensions.Contains(System.IO.Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                    continue;
+                if (Sidecars.HashFile(file) == record.Sha256)
+                    return file;
+            }
+        }
+
+        return null;
+    }
+
+    // The video Shoko knows whose name is the subtitle's name without its
+    // ending (.ja.ass), in the subtitle's folder.
+    private static (FoundVideo Video, string Path)? VideoBeside(SidecarRecord record, string subtitle, IVideoFinder finder)
+    {
+        var suffix = SuffixOf(record);
+        var fileName = System.IO.Path.GetFileName(subtitle);
+        var folder = System.IO.Path.GetDirectoryName(subtitle);
+        if (fileName.Length <= suffix.Length || !fileName.EndsWith(suffix, StringComparison.Ordinal) || string.IsNullOrEmpty(folder))
+            return null;
+        var stem = fileName[..^suffix.Length];
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(folder))
+            {
+                if (!string.Equals(System.IO.Path.GetFileNameWithoutExtension(file), stem, StringComparison.Ordinal)
+                    || Sidecars.SubtitleExtensions.Contains(System.IO.Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                    continue;
+                if (finder.ByPath(file) is { } video)
+                    return (video, file);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Where a written subtitle goes for a video at <paramref name="videoPath"/>:
     /// the video's name, then what followed the old video's name in the
     /// subtitle's name (<c>.ja.ass</c>), or else its last two parts.
     /// </summary>
     internal static string SidecarPathFor(SidecarRecord record, string videoPath)
+        => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(videoPath) ?? string.Empty, System.IO.Path.GetFileNameWithoutExtension(videoPath) + SuffixOf(record));
+
+    /// <summary>What follows the video's name in the subtitle's name (<c>.ja.ass</c>), or else its last two parts.</summary>
+    internal static string SuffixOf(SidecarRecord record)
     {
         var oldName = System.IO.Path.GetFileNameWithoutExtension(record.VideoPath);
         var fileName = System.IO.Path.GetFileName(record.Path);
-        string suffix;
         if (oldName.Length > 0 && fileName.Length > oldName.Length && fileName.StartsWith(oldName, StringComparison.Ordinal))
-        {
-            suffix = fileName[oldName.Length..];
-        }
-        else
-        {
-            var parts = fileName.Split('.');
-            suffix = parts.Length >= 3 ? "." + string.Join('.', parts[^2..]) : System.IO.Path.GetExtension(fileName);
-        }
-
-        return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(videoPath) ?? string.Empty, System.IO.Path.GetFileNameWithoutExtension(videoPath) + suffix);
+            return fileName[oldName.Length..];
+        var parts = fileName.Split('.');
+        return parts.Length >= 3 ? "." + string.Join('.', parts[^2..]) : System.IO.Path.GetExtension(fileName);
     }
 
     /// <summary>

@@ -32,6 +32,8 @@ public sealed record VideoLocation(string Path, bool AwaitingRelocation);
 /// <param name="ReleaseGroup">The release group's names, when known.</param>
 /// <param name="Source">Where the video was ripped from (<see cref="SubtitlePicker.SourceOf"/>'s values), when known.</param>
 /// <param name="EmbeddedJapanese">The embedded text tracks labelled Japanese, to check they really are; when null, the label is trusted.</param>
+/// <param name="Ed2k">The video's ED2K hash, kept with what is written so the video can be found again.</param>
+/// <param name="FileSize">The video's size in bytes.</param>
 public sealed record VideoJob(
     int VideoID,
     string Title,
@@ -42,7 +44,9 @@ public sealed record VideoJob(
     bool HasEmbeddedJapanese,
     IReadOnlyList<string> ReleaseGroup,
     string? Source = null,
-    IReadOnlyList<EmbeddedTrack>? EmbeddedJapanese = null
+    IReadOnlyList<EmbeddedTrack>? EmbeddedJapanese = null,
+    string? Ed2k = null,
+    long FileSize = 0
 );
 
 /// <summary>
@@ -132,7 +136,9 @@ public static class ShokoAdapter
             embedded.Count > 0,
             group,
             SourceOf(video.ReleaseInfo?.Source) ?? SubtitlePicker.SourceOf(locations[0].Path),
-            embedded
+            embedded,
+            string.IsNullOrEmpty(video.ED2K) ? null : video.ED2K,
+            video.Size
         ), string.Empty, null, anidb, title, label);
     }
 

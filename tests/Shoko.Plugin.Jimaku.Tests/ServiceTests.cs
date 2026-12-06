@@ -34,6 +34,18 @@ public class ServiceTests
     }
 
     [Fact]
+    public async Task TheRecordKeepsTheVideosHashAndSize()
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));
+        var video = h.Library.Video("Test Show - 01.mkv");
+
+        await h.Run(Harness.Job(video) with { Ed2k = "FEDCBA9876543210FEDCBA9876543210", FileSize = 123_456_789 });
+
+        var record = Assert.Single(h.Records.All);
+        Assert.Equal(("FEDCBA9876543210FEDCBA9876543210", 123_456_789L), (record.Ed2k, record.FileSize));
+    }
+
+    [Fact]
     public async Task DryRun_WritesNothing_AndDownloadsNothing()
     {
         using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));

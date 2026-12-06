@@ -59,6 +59,50 @@ public sealed record RepairResult(bool DryRun, DateTimeOffset At, IReadOnlyList<
 }
 
 /// <summary>
+/// A video as Shoko knows it, for the repair.
+/// </summary>
+/// <param name="VideoID">Shoko's video ID.</param>
+/// <param name="Ed2k">Its ED2K hash.</param>
+/// <param name="Size">Its size in bytes.</param>
+/// <param name="Paths">Its files that exist now.</param>
+public sealed record FoundVideo(int VideoID, string Ed2k, long Size, IReadOnlyList<string> Paths);
+
+/// <summary>
+/// Finds videos in Shoko for the repair.
+/// </summary>
+public interface IVideoFinder
+{
+    /// <summary>The video with this ID, or null when Shoko has none.</summary>
+    FoundVideo? ByID(int videoID);
+
+    /// <summary>The video with this ED2K hash and size, or null.</summary>
+    FoundVideo? ByHash(string ed2k, long size);
+
+    /// <summary>The video whose file is at this path, or null.</summary>
+    FoundVideo? ByPath(string path);
+}
+
+/// <summary>
+/// Finds videos through Shoko's video service.
+/// </summary>
+public sealed class ShokoVideoFinder(IVideoService videos) : IVideoFinder
+{
+    /// <inheritdoc/>
+    public FoundVideo? ByID(int videoID) => Of(videos.GetVideoByID(videoID));
+
+    /// <inheritdoc/>
+    public FoundVideo? ByHash(string ed2k, long size) => Of(videos.GetVideoByHashAndSize(ed2k, size));
+
+    /// <inheritdoc/>
+    public FoundVideo? ByPath(string path) => Of(videos.GetVideoFileByAbsolutePath(path)?.Video);
+
+    private static FoundVideo? Of(Shoko.Abstractions.Video.IVideo? video)
+        => video is null
+            ? null
+            : new(video.LocalID, video.ED2K, video.Size, [.. video.Files.Where(f => f.IsAvailable && !string.IsNullOrEmpty(f.Path) && File.Exists(f.Path)).Select(f => f.Path)]);
+}
+
+/// <summary>
 /// Renames the subtitles the plugin wrote when their video was renamed or
 /// moved outside Shoko (by another tool) and Shoko found it again on a scan.
 /// For each written subtitle whose video is no longer at the recorded path,
@@ -66,14 +110,27 @@ public sealed record RepairResult(bool DryRun, DateTimeOffset At, IReadOnlyList<
 /// subtitle is renamed to the video's new name, keeping its <c>.ja.ass</c>
 /// ending. Only files in the list of written subtitles are touched, nothing
 /// is ever deleted or overwritten, and a dry run only lists what it would do.
-/// Runs from the page, and for one video when Shoko reports one of its files
-/// found (hashed) or removed.
+/// Runs from the page; for one video when Shoko reports one of its files
+/// hashed or removed; and on its own, for the records whose files are not
+/// where the list says, a minute after Shoko detects a new file (a rename
+/// Shoko recognises by name and size is neither hashed nor reported as
+/// moved) and every hour.
 /// </summary>
-public sealed class SubtitleRepair : IHostedService
+public sealed class SubtitleRepair : BackgroundService
 {
+    /// <summary>How long after Shoko detects a file the timed repair runs, so Shoko has saved it by then.</summary>
+    internal static readonly TimeSpan AfterDetection = TimeSpan.FromMinutes(1);
+
+    /// <summary>How often the timed repair runs otherwise.</summary>
+    internal static readonly TimeSpan Every = TimeSpan.FromHours(1);
+
     private readonly SidecarRecords _records;
 
-    private readonly Func<int, IReadOnlyList<string>?> _videoPaths;
+    private readonly IVideoFinder _finder;
+
+    private readonly object _dueLock = new();
+
+    private DateTimeOffset _dueAt;
 
     private readonly Func<JimakuConfiguration> _config;
 
@@ -87,16 +144,17 @@ public sealed class SubtitleRepair : IHostedService
 
     /// <summary>Constructed by Shoko through dependency injection.</summary>
     public SubtitleRepair(SidecarRecords records, IVideoService videos, ConfigurationProvider<JimakuConfiguration> configuration, ILogger<SubtitleRepair> logger)
-        : this(records, id => CurrentPaths(videos, id), () => configuration.Load(), TimeProvider.System, logger)
+        : this(records, new ShokoVideoFinder(videos), () => configuration.Load(), TimeProvider.System, logger)
     {
         _videos = videos;
     }
 
-    /// <summary>Creates the repair on a lookup of a video's current files: null when Shoko does not have the video.</summary>
-    internal SubtitleRepair(SidecarRecords records, Func<int, IReadOnlyList<string>?> videoPaths, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger)
+    /// <summary>Creates the repair on a way to find Shoko's videos.</summary>
+    internal SubtitleRepair(SidecarRecords records, IVideoFinder finder, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger)
     {
         _records = records;
-        _videoPaths = videoPaths;
+        _finder = finder;
+        _dueAt = time.GetUtcNow() + AfterDetection;
         _config = config;
         _time = time;
         _logger = logger;
@@ -111,7 +169,7 @@ public sealed class SubtitleRepair : IHostedService
     /// </summary>
     public RepairResult RepairAll(bool dryRun)
     {
-        var items = _records.Repair(_videoPaths, dryRun, _ => true, _logger);
+        var items = _records.Repair(_finder, dryRun, _ => true, _logger);
         var result = new RepairResult(dryRun, _time.GetUtcNow(), items);
         _last = result;
         var counts = result.Counts;
@@ -131,37 +189,105 @@ public sealed class SubtitleRepair : IHostedService
         var config = _config();
         if (!config.Enabled || videoID <= 0)
             return [];
-        return _records.Repair(_videoPaths, config.DryRun, r => r.VideoID == videoID, _logger);
+        return _records.Repair(_finder, config.DryRun, r => r.VideoID == videoID, _logger);
     }
 
-    /// <summary>A video's files that exist now; null when Shoko does not have the video.</summary>
-    internal static IReadOnlyList<string>? CurrentPaths(IVideoService videos, int videoID)
-        => videos.GetVideoByID(videoID) is { } video
-            ? [.. video.Files.Where(f => f.IsAvailable && !string.IsNullOrEmpty(f.Path) && File.Exists(f.Path)).Select(f => f.Path)]
-            : null;
+    /// <summary>
+    /// The timed repair: only the records whose video or subtitle is not
+    /// where the list says (found by checking the files exist), following
+    /// the dry-run setting; nothing while the plugin is off.
+    /// </summary>
+    internal IReadOnlyList<RepairItem> RepairStale()
+    {
+        var config = _config();
+        if (!config.Enabled)
+            return [];
+        var stale = _records.Stale().ToHashSet();
+        if (stale.Count is 0)
+            return [];
+        var items = _records.Repair(_finder, config.DryRun, stale.Contains, _logger);
+        _logger.LogDebug("Timed subtitle repair{DryRun}: {Count} subtitles not where the list says; {Repaired} {Verb}.",
+            config.DryRun ? " (dry run)" : string.Empty, items.Count, items.Count(i => i.Status == RepairStatus.Repaired), config.DryRun ? "would be repaired" : "repaired");
+        return items;
+    }
+
+    /// <summary>Brings the timed repair forward to a minute from now (Shoko detected a new file).</summary>
+    internal void Nudge()
+    {
+        var at = _time.GetUtcNow() + AfterDetection;
+        lock (_dueLock)
+        {
+            if (at < _dueAt)
+                _dueAt = at;
+        }
+    }
+
+    /// <summary>Runs the timed repair when it is due; answers whether it ran.</summary>
+    internal bool RunIfDue()
+    {
+        var now = _time.GetUtcNow();
+        lock (_dueLock)
+        {
+            if (now < _dueAt)
+                return false;
+            _dueAt = now + Every;
+        }
+
+        RepairStale();
+        return true;
+    }
 
     /// <inheritdoc/>
-    public Task StartAsync(CancellationToken cancellationToken)
+    public override Task StartAsync(CancellationToken cancellationToken)
     {
         if (_videos is not null)
         {
             _videos.VideoFileHashed += OnFileEvent;
             _videos.VideoFileDeleted += OnFileEvent;
+            _videos.VideoFileDetected += OnFileDetected;
         }
 
-        return Task.CompletedTask;
+        return base.StartAsync(cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task StopAsync(CancellationToken cancellationToken)
+    public override Task StopAsync(CancellationToken cancellationToken)
     {
         if (_videos is not null)
         {
             _videos.VideoFileHashed -= OnFileEvent;
             _videos.VideoFileDeleted -= OnFileEvent;
+            _videos.VideoFileDetected -= OnFileDetected;
         }
 
-        return Task.CompletedTask;
+        return base.StopAsync(cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                RunIfDue();
+                await Task.Delay(TimeSpan.FromSeconds(15), _time, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "The timed subtitle repair hit an unexpected error; it carries on.");
+            }
+        }
+    }
+
+    private void OnFileDetected(object? sender, VideoFileDetectedEventArgs e)
+    {
+        if (_records.All.Count > 0)
+            Nudge();
     }
 
     // A file found again after a rename is hashed and joins its video; the
@@ -172,6 +298,8 @@ public sealed class SubtitleRepair : IHostedService
         {
             if (_records.All.Any(r => r.VideoID == e.Video.LocalID))
                 RepairVideo(e.Video.LocalID);
+            else
+                Nudge(); // Perhaps a video Shoko imported again under a new ID.
         }
         catch (Exception ex)
         {
