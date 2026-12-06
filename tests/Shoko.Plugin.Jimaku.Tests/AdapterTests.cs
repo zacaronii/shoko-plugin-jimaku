@@ -7,7 +7,7 @@ namespace Shoko.Plugin.Jimaku.Tests;
 
 public class AdapterTests
 {
-    private static ITextStream Stream(TitleLanguage language, string? code, string codec, bool external = false)
+    private static ITextStream Stream(TitleLanguage language, string? code, string codec, bool external = false, int id = 0, string? uid = null, string? title = null)
     {
         var codecInfo = new Mock<IStreamCodecInfo>();
         codecInfo.Setup(c => c.Simplified).Returns(codec);
@@ -17,6 +17,9 @@ public class AdapterTests
         stream.Setup(s => s.LanguageCode).Returns(code);
         stream.Setup(s => s.Codec).Returns(codecInfo.Object);
         stream.Setup(s => s.IsExternal).Returns(external);
+        stream.Setup(s => s.ID).Returns(id);
+        stream.Setup(s => s.UID).Returns(uid);
+        stream.Setup(s => s.Title).Returns(title);
         return stream.Object;
     }
 
@@ -42,6 +45,20 @@ public class AdapterTests
         Assert.False(ShokoAdapter.HasEmbeddedJapanese(Media(Stream(TitleLanguage.Japanese, "ja", "ASS", external: true))));
         Assert.False(ShokoAdapter.HasEmbeddedJapanese(Media(Stream(TitleLanguage.English, "en", "ASS"))));
         Assert.False(ShokoAdapter.HasEmbeddedJapanese(null));
+    }
+
+    [Fact]
+    public void EmbeddedJapaneseTracks_KeepTheTrackIDsAndTitle_ForTheContentCheck()
+    {
+        var tracks = ShokoAdapter.EmbeddedJapaneseTracks(Media(
+            Stream(TitleLanguage.English, "en", "ASS", id: 3),
+            Stream(TitleLanguage.Japanese, "ja", "ASS", id: 4, uid: "1234567890", title: "English"),
+            Stream(TitleLanguage.Japanese, "ja", "PGS", id: 5)));
+
+        var track = Assert.Single(tracks);
+        Assert.Equal((4, "1234567890", "English"), (track.Number, track.Uid, track.Title));
+        Assert.Contains("ass", track.Codec);
+        Assert.Empty(ShokoAdapter.EmbeddedJapaneseTracks(null));
     }
 
     [Theory]

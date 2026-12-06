@@ -44,7 +44,8 @@ public enum Outcome
 /// <param name="Message">What happened.</param>
 /// <param name="File">The Jimaku file used or that would be used (with the archive's entry, when one was opened).</param>
 /// <param name="Skip">Why it was skipped, a <see cref="SkipReason"/> value, for the report.</param>
-public sealed record ProcessResult(Outcome Outcome, string Message, string? File = null, string? Skip = null);
+/// <param name="Note">Something the report should say beside the result: why an embedded Japanese track did not count.</param>
+public sealed record ProcessResult(Outcome Outcome, string Message, string? File = null, string? Skip = null, string? Note = null);
 
 /// <summary>
 /// Why a video was skipped, as the report counts it.
@@ -102,6 +103,8 @@ public sealed class SubtitleService
 
     private readonly ArchiveCache? _archives;
 
+    private readonly EmbeddedTrackCheck _embedded;
+
     // One archive download at a time, so two episodes of one archive never
     // both download it: the second finds the first's copy.
     private readonly SemaphoreSlim _archiveLock = new(1, 1);
@@ -115,9 +118,10 @@ public sealed class SubtitleService
     /// <paramref name="archives"/> for later episodes; without one, an
     /// archive is downloaded for each episode.
     /// </summary>
-    public SubtitleService(IJimakuClient jimaku, IMappingSource mappings, SidecarRecords records, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger, ArchiveCache? archives = null)
+    public SubtitleService(IJimakuClient jimaku, IMappingSource mappings, SidecarRecords records, Func<JimakuConfiguration> config, TimeProvider time, ILogger logger, ArchiveCache? archives = null, EmbeddedTrackCheck? embedded = null)
     {
         _archives = archives;
+        _embedded = embedded ?? new EmbeddedTrackCheck(logger);
         _jimaku = jimaku;
         _mappings = mappings;
         _records = records;
@@ -180,9 +184,27 @@ public sealed class SubtitleService
         if (key == _refusedKey)
             return new(Outcome.Skipped, "Jimaku refused this API key earlier", Skip: SkipReason.Other);
 
+        string? note = null;
         if (config.SkipIfEmbeddedJapanese && job.HasEmbeddedJapanese)
-            return new(Outcome.Skipped, "the file has an embedded Japanese track", Skip: SkipReason.Embedded);
+        {
+            if (config.AlwaysFetchSeries?.Contains(job.AnidbAnimeID) is true)
+                note = AlwaysFetchNote;
+            else if (_embedded.Judge(job.EmbeddedJapanese ?? [], job.Locations.Select(l => l.Path), cancellationToken) is { Japanese: false } verdict)
+                note = verdict.Note;
+            else
+                return new(Outcome.Skipped, "the file has an embedded Japanese track", Skip: SkipReason.Embedded);
+            _logger.LogDebug("{Title} episode {Episode} (video {VideoID}): {Note}; looking on Jimaku anyway.", job.Title, job.EpisodeNumber, job.VideoID, note);
+        }
 
+        var result = await FetchAsync(job, config, ignoreRelocation, cancellationToken).ConfigureAwait(false);
+        return note is null ? result : result with { Note = note };
+    }
+
+    /// <summary>The report's note for a video fetched for despite its embedded Japanese track.</summary>
+    internal const string AlwaysFetchNote = "fetched anyway: the series ignores its embedded Japanese track";
+
+    private async Task<ProcessResult> FetchAsync(VideoJob job, JimakuConfiguration config, bool ignoreRelocation, CancellationToken cancellationToken)
+    {
         var needing = new List<VideoLocation>();
         var hasJapanese = false;
         foreach (var location in job.Locations)

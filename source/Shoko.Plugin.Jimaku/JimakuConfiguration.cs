@@ -49,7 +49,7 @@ public class JimakuConfiguration : IPluginConfiguration
     /// <summary>
     /// Whether a file with an embedded Japanese text track is skipped.
     /// </summary>
-    [Display(Name = "Skip files with an embedded Japanese track", Description = "When Shoko's media info shows a Japanese text subtitle track inside the file, fetch nothing for it. Picture-based tracks (PGS, VobSub) do not count.")]
+    [Display(Name = "Skip files with an embedded Japanese track", Description = "When Shoko's media info shows a Japanese text subtitle track inside the file, fetch nothing for it. Picture-based tracks (PGS, VobSub) do not count. In MKV files a sample of the track's lines is read first: a track labelled Japanese whose text is not (or whose title says English) does not count either.")]
     [DefaultValue(true)]
     public bool SkipIfEmbeddedJapanese { get; set; } = true;
 
@@ -65,6 +65,13 @@ public class JimakuConfiguration : IPluginConfiguration
     /// </summary>
     [Display(Name = "Never fetch for these series", Description = "AniDB anime IDs. Their videos are skipped with the reason \"excluded\". Easiest to change from the plugin's page.")]
     public List<int> ExcludedSeries { get; set; } = [];
+
+    /// <summary>
+    /// AniDB anime IDs fetched for even when the file has an embedded
+    /// Japanese track.
+    /// </summary>
+    [Display(Name = "Always fetch, even with an embedded Japanese track", Description = "AniDB anime IDs. Their videos are looked up on Jimaku even when Shoko's media info shows a Japanese text track inside the file, for releases whose English track is labelled Japanese. Easiest to set with the report's Fetch anyway button.")]
+    public List<int> AlwaysFetchSeries { get; set; } = [];
 
     /// <summary>
     /// The language tag put in the sidecar name.

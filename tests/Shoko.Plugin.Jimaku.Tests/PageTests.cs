@@ -9,4 +9,13 @@ public class PageTests
         Assert.DoesNotContain("?apikey=", SettingsPageController.Html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("YOUR_KEY", SettingsPageController.Html, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ThePageHasTheFetchAnywayButton_AndTheAlwaysFetchList()
+    {
+        Assert.Contains("\"Fetch anyway\"", SettingsPageController.Html, StringComparison.Ordinal);
+        Assert.Contains("/fetch-anyway", SettingsPageController.Html, StringComparison.Ordinal);
+        Assert.Contains("/respect-embedded", SettingsPageController.Html, StringComparison.Ordinal);
+        Assert.Contains("AlwaysFetchSeries", SettingsPageController.Html, StringComparison.Ordinal);
+    }
 }

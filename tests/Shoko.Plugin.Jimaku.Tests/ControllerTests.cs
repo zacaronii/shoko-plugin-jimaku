@@ -106,9 +106,24 @@ public class ControllerTests
         Assert.IsType<ForbidResult>(controller.Scan().Result);
         Assert.IsType<ForbidResult>(controller.Undo().Result);
         Assert.IsType<ForbidResult>(controller.UndoSeries(100).Result);
+        Assert.IsType<ForbidResult>(controller.FetchAnyway(100).Result);
+        Assert.IsType<ForbidResult>(controller.RespectEmbedded(100).Result);
         Assert.IsType<ForbidResult>(controller.Save(new JimakuSettingsUpdate { DryRun = false, ApiKey = "stolen" }));
 
         Assert.Equal(0, store.Saves);
+    }
+
+    [Fact]
+    public void TheAlwaysFetchList_IsSaved_AndShown_AndKeptWhenNotNamed()
+    {
+        var store = new Store();
+        var controller = Controller(store, admin: true);
+
+        Assert.IsType<NoContentResult>(controller.Save(new JimakuSettingsUpdate { AlwaysFetchSeries = [30, 0, 10, 30] }));
+        Assert.Equal([10, 30], store.Saved.AlwaysFetchSeries);
+        Assert.IsType<NoContentResult>(controller.Save(new JimakuSettingsUpdate { LanguageTag = "jpn" }));
+        Assert.Equal([10, 30], store.Saved.AlwaysFetchSeries);
+        Assert.Equal([10, 30], controller.Get().Value!.AlwaysFetchSeries);
     }
 
     [Fact]

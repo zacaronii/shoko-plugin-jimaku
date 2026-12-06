@@ -213,11 +213,97 @@ internal sealed class Harness : IDisposable
         Service = new SubtitleService(Client, new FakeMappings(Map), Records, () => Config, Time, Log, Archives);
     }
 
-    public static VideoJob Job(string videoPath, int anidb = 10, int episode = 1, IReadOnlyList<int>? linked = null, bool embedded = false, bool awaiting = false, string? group = null)
-        => new(1, "Test Show", anidb, episode, linked ?? [], [new VideoLocation(videoPath, awaiting)], embedded, group is null ? [] : [group]);
+    public static VideoJob Job(string videoPath, int anidb = 10, int episode = 1, IReadOnlyList<int>? linked = null, bool embedded = false, bool awaiting = false, string? group = null, IReadOnlyList<EmbeddedTrack>? tracks = null)
+        => new(1, "Test Show", anidb, episode, linked ?? [], [new VideoLocation(videoPath, awaiting)], embedded || tracks is { Count: > 0 }, group is null ? [] : [group], EmbeddedJapanese: tracks);
 
     public Task<ProcessResult> Run(VideoJob job, bool ignoreRelocation = false)
         => Service.ProcessAsync(job, ignoreRelocation, TestContext.Current.CancellationToken);
 
     public void Dispose() => Library.Dispose();
+}
+
+/// <summary>
+/// Builds small, made-up Matroska files: a fake video track and subtitle
+/// tracks, one cluster per subtitle line with a block of junk video before it.
+/// </summary>
+internal static class Mkv
+{
+    public sealed record Track(int Number, ulong Uid, string CodecID, int? CompAlgo = null, byte[]? CompSettings = null);
+
+    public sealed record Line(int Track, TimeSpan At, byte[] Payload);
+
+    public static byte[] Ass(int readOrder, string text, string effect = "") => Encoding.UTF8.GetBytes($"{readOrder},0,Default,,0,0,0,{effect},{text}");
+
+    public static byte[] Text(string text) => Encoding.UTF8.GetBytes(text);
+
+    public static byte[] Zlib(byte[] data)
+    {
+        using var buffer = new MemoryStream();
+        using (var zlib = new ZLibStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
+            zlib.Write(data);
+        return buffer.ToArray();
+    }
+
+    /// <summary>A Matroska file holding the tracks (and a video track 1) and the lines.</summary>
+    public static byte[] File(IEnumerable<Track> tracks, IEnumerable<Line> lines, bool unknownSizes = false, string docType = "matroska")
+    {
+        var header = Element(0x1A45DFA3, Element(0x4286, UInt(1)), Element(0x4282, Encoding.ASCII.GetBytes(docType)), Element(0x4287, UInt(4)));
+        var info = Element(0x1549A966, Element(0x2AD7B1, UInt(1_000_000)), Element(0x4D80, Encoding.ASCII.GetBytes("test")));
+        var entries = new List<byte[]> { Element(0xAE, Element(0xD7, UInt(1)), Element(0x73C5, UInt(111)), Element(0x83, UInt(1)), Element(0x86, Encoding.ASCII.GetBytes("V_MPEG4/ISO/AVC"))) };
+        foreach (var t in tracks)
+        {
+            var fields = new List<byte[]> { Element(0xD7, UInt((ulong)t.Number)), Element(0x73C5, UInt(t.Uid)), Element(0x83, UInt(0x11)), Element(0x86, Encoding.ASCII.GetBytes(t.CodecID)), Element(0x22B59C, Encoding.ASCII.GetBytes("jpn")) };
+            if (t.CompAlgo is { } algo)
+            {
+                var compression = new List<byte[]> { Element(0x4254, UInt((ulong)algo)) };
+                if (t.CompSettings is { } settings)
+                    compression.Add(Element(0x4255, settings));
+                fields.Add(Element(0x6D80, Element(0x6240, Element(0x5032, UInt(1)), Element(0x5034, compression.ToArray()))));
+            }
+
+            entries.Add(Element(0xAE, fields.ToArray()));
+        }
+
+        var body = new List<byte[]> { Element(0xEC, new byte[16]), info, Element(0x1654AE6B, entries.ToArray()) };
+        var junk = new byte[6000];
+        new Random(1).NextBytes(junk);
+        foreach (var line in lines)
+        {
+            var ms = (ulong)line.At.TotalMilliseconds;
+            var video = Element(0xA3, [0x81, 0, 0, 0x80, .. junk]);
+            var sub = Element(0xA0, Element(0xA1, [(byte)(0x80 | line.Track), 0, 0, 0, .. line.Payload]), Element(0x9B, UInt(1000)));
+            body.Add(unknownSizes ? Unknown(0x1F43B675, Element(0xE7, UInt(ms)), video, sub) : Element(0x1F43B675, Element(0xE7, UInt(ms)), video, sub));
+        }
+
+        body.Add(Element(0x1254C367, Element(0x7373, new byte[8])));
+        var segment = unknownSizes ? Unknown(0x18538067, body.ToArray()) : Element(0x18538067, body.ToArray());
+        return [.. header, .. segment];
+    }
+
+    private static byte[] Element(uint id, params byte[][] children)
+    {
+        var body = children.SelectMany(c => c).ToArray();
+        return [.. Id(id), .. Size(body.Length), .. body];
+    }
+
+    private static byte[] Element(uint id, byte[] body) => [.. Id(id), .. Size(body.Length), .. body];
+
+    private static byte[] Unknown(uint id, params byte[][] children) => [.. Id(id), 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, .. children.SelectMany(c => c)];
+
+    private static byte[] Id(uint id) => id > 0xFFFFFF ? [(byte)(id >> 24), (byte)(id >> 16), (byte)(id >> 8), (byte)id] : id > 0xFFFF ? [(byte)(id >> 16), (byte)(id >> 8), (byte)id] : id > 0xFF ? [(byte)(id >> 8), (byte)id] : [(byte)id];
+
+    // Eight-byte sizes, as some muxers write them.
+    private static byte[] Size(long n) => [0x01, (byte)(n >> 48), (byte)(n >> 40), (byte)(n >> 32), (byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n];
+
+    private static byte[] UInt(ulong v)
+    {
+        var bytes = new List<byte>();
+        do
+        {
+            bytes.Insert(0, (byte)v);
+            v >>= 8;
+        }
+        while (v > 0);
+        return [.. bytes];
+    }
 }

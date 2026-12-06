@@ -41,6 +41,7 @@ public class SettingsController(
             UseArchives = c.UseArchives,
             PreferredFormats = c.PreferredFormats,
             ExcludedSeries = [.. (c.ExcludedSeries ?? []).Order()],
+            AlwaysFetchSeries = [.. (c.AlwaysFetchSeries ?? []).Order()],
             LanguageTag = c.LanguageTag,
             SettleSeconds = c.SettleSeconds,
             RequestsPerMinute = c.RequestsPerMinute,
@@ -72,6 +73,8 @@ public class SettingsController(
             c.ApiKey = body.ApiKey.Trim();
         if (body.ExcludedSeries is { } excluded)
             c.ExcludedSeries = [.. excluded.Where(id => id > 0).Distinct().Order()];
+        if (body.AlwaysFetchSeries is { } alwaysFetch)
+            c.AlwaysFetchSeries = [.. alwaysFetch.Where(id => id > 0).Distinct().Order()];
         if (!string.IsNullOrWhiteSpace(body.LanguageTag))
             c.LanguageTag = body.LanguageTag.Trim();
         if (body.SettleSeconds is { } settle)
@@ -205,6 +208,42 @@ public class SettingsController(
     [HttpPost("series/{anidbAnimeID:int}/include")]
     public ActionResult<SettingsMessage> Include(int anidbAnimeID) => SetExcluded(anidbAnimeID, false);
 
+    /// <summary>
+    /// Puts a series on the always-fetch list (its embedded Japanese tracks
+    /// are ignored) and queues its videos now, following the saved dry-run
+    /// setting.
+    /// </summary>
+    /// <param name="anidbAnimeID">The AniDB anime.</param>
+    [HttpPost("series/{anidbAnimeID:int}/fetch-anyway")]
+    public ActionResult<SettingsMessage> FetchAnyway(int anidbAnimeID)
+    {
+        if (Admin() is { } refused)
+            return refused;
+        if (anidbAnimeID <= 0)
+            return BadRequest(new SettingsMessage("Not an AniDB anime ID."));
+        return Run("change the always-fetch list", () =>
+        {
+            if (!report.SetAlwaysFetch(anidbAnimeID, true))
+                throw new InvalidOperationException("Shoko refused to save the settings.");
+            var (queued, dryRun) = queue.QueueSeries(anidbAnimeID);
+            return $"Fetch anyway: this series' embedded Japanese tracks are ignored from now on. Queued {queued} videos{(dryRun ? " (dry run: nothing is written)" : string.Empty)}.";
+        });
+    }
+
+    /// <summary>Takes a series off the always-fetch list.</summary>
+    /// <param name="anidbAnimeID">The AniDB anime.</param>
+    [HttpPost("series/{anidbAnimeID:int}/respect-embedded")]
+    public ActionResult<SettingsMessage> RespectEmbedded(int anidbAnimeID)
+    {
+        if (Admin() is { } refused)
+            return refused;
+        if (anidbAnimeID <= 0)
+            return BadRequest(new SettingsMessage("Not an AniDB anime ID."));
+        return Run("change the always-fetch list", () => report.SetAlwaysFetch(anidbAnimeID, false)
+            ? "Its embedded Japanese tracks count again. Subtitles written already are kept."
+            : throw new InvalidOperationException("Shoko refused to save the settings."));
+    }
+
     private ActionResult<SettingsMessage> SetExcluded(int anidbAnimeID, bool excluded)
     {
         if (Admin() is { } refused)
@@ -272,6 +311,9 @@ public sealed class JimakuSettings
     /// <summary>AniDB anime IDs never to fetch for.</summary>
     public List<int> ExcludedSeries { get; set; } = [];
 
+    /// <summary>AniDB anime IDs fetched for even with an embedded Japanese track.</summary>
+    public List<int> AlwaysFetchSeries { get; set; } = [];
+
     /// <summary>The language tag in the sidecar name.</summary>
     public string LanguageTag { get; set; } = string.Empty;
 
@@ -314,6 +356,9 @@ public sealed class JimakuSettingsUpdate
 
     /// <summary>AniDB anime IDs never to fetch for; null keeps the list.</summary>
     public List<int>? ExcludedSeries { get; set; }
+
+    /// <summary>AniDB anime IDs fetched for even with an embedded Japanese track; null keeps the list.</summary>
+    public List<int>? AlwaysFetchSeries { get; set; }
 
     /// <summary>The language tag; empty keeps it.</summary>
     public string? LanguageTag { get; set; }
