@@ -186,8 +186,16 @@ video again on its next scan (by its hash), and the plugin can then follow:
   name: nothing is overwritten) or **missing** (the subtitle itself is
   gone).
 - It also runs for one video when Shoko reports one of its files hashed
-  or removed (which is how Shoko notices a rename it did not make),
-  following **Enabled** and **Dry run**.
+  or removed, following **Enabled** and **Dry run**. A rename Shoko
+  recognises by file name and size is not hashed and not reported as a
+  move, so the plugin also runs the repair a minute after Shoko detects a
+  new file, and every hour, for the subtitles whose video or subtitle is
+  not where the list says (it only checks that those files exist).
+- Each subtitle's entry keeps its video's ED2K hash and size (filled in
+  for older entries while the video still has its ID). When Shoko loses a
+  video and imports it again under a new ID, the entry is re-linked by
+  hash, or else to the video Shoko knows beside the subtitle. A subtitle
+  renamed by hand is found by its content in the folders it is likely in.
 
 It never deletes a file, never overwrites one, and only renames files the
 plugin wrote.
@@ -339,6 +347,11 @@ every file is written to a temporary folder.
 
 ## Changes
 
+- **0.4.1**: the repair also runs a minute after Shoko detects a file and
+  hourly (renames Shoko recognises by name and size raise no hash or move
+  event); entries keep the video's ED2K hash and size and are re-linked
+  when Shoko imports a video again under a new ID, or to the video beside
+  the subtitle; a subtitle renamed by hand is found by its content.
 - **0.4.0**: subtitles follow videos renamed outside Shoko: **Check** and
   **Repair subtitle names** on the page (dry run first), and automatically
   when Shoko notices the rename.

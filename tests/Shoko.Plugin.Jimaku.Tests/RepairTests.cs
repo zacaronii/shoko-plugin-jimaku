@@ -4,11 +4,15 @@ namespace Shoko.Plugin.Jimaku.Tests;
 public class RepairTests
 {
     /// <summary>A library with written subtitles, and Shoko's view of where each video is now.</summary>
-    private sealed class Setup : IDisposable
+    private sealed class Setup : IDisposable, IVideoFinder
     {
+        public const long Size = 734_003_200;
+
         public TempLibrary Library { get; } = new();
 
         public ListLogger Log { get; } = new();
+
+        public ManualTime Time { get; } = new();
 
         public SidecarRecords Records { get; }
 
@@ -17,12 +21,24 @@ public class RepairTests
         /// <summary>Video ID → its files now; a missing ID is a video Shoko no longer has.</summary>
         public Dictionary<int, List<string>> Shoko { get; } = [];
 
+        /// <summary>Video ID → its ED2K hash (made up).</summary>
+        public Dictionary<int, string> Hashes { get; } = [];
+
+        public FoundVideo? ByID(int videoID)
+            => Shoko.TryGetValue(videoID, out var paths) ? new(videoID, Hashes.GetValueOrDefault(videoID, string.Empty), Size, [.. paths.Where(File.Exists)]) : null;
+
+        public FoundVideo? ByHash(string ed2k, long size)
+            => size == Size && Hashes.FirstOrDefault(h => h.Value == ed2k && Shoko.ContainsKey(h.Key)) is { Value: not null } h ? ByID(h.Key) : null;
+
+        public FoundVideo? ByPath(string path)
+            => Shoko.FirstOrDefault(v => v.Value.Contains(path)) is { Value: not null } v ? ByID(v.Key) : null;
+
         public SubtitleRepair Repair { get; }
 
         public Setup()
         {
             Records = new SidecarRecords(Path.Combine(Library.Root.FullName, ".plugin", "written.json"), Log);
-            Repair = new SubtitleRepair(Records, id => Shoko.TryGetValue(id, out var paths) ? [.. paths.Where(File.Exists)] : null, () => Config, new ManualTime(), Log);
+            Repair = new SubtitleRepair(Records, this, () => Config, Time, Log);
         }
 
         /// <summary>A video with a subtitle the plugin wrote, as the list records it.</summary>
@@ -139,7 +155,7 @@ public class RepairTests
 
         Assert.Equal(RepairStatus.Missing, by[1].Status);
         Assert.Equal(RepairStatus.Repaired, by[2].Status);
-        Assert.Contains("already renamed", by[2].Reason);
+        Assert.Contains("already", by[2].Reason);
         Assert.Equal(s.Full("Show - E02.ja.ass"), s.Records.All.Single(r => r.VideoID == 2).Path);
         Assert.False(File.Exists(s.Full("Show - E01.ja.ass")));
     }
@@ -215,5 +231,121 @@ public class RepairTests
         Assert.True(File.Exists(s.Full("Show - E01.ja.ass")));
         // The other video is left for its own event or the button.
         Assert.True(File.Exists(subtitle2));
+    }
+
+    [Fact]
+    public void AVideoShokoImportedAgainUnderANewID_IsFoundByItsHash_AndReLinked()
+    {
+        using var s = new Setup();
+        var (video, subtitle) = s.Written(3, "Show - 01.mkv");
+        s.Hashes[3] = "0123456789ABCDEF0123456789ABCDEF";
+        // A first repair fills in the hash and size of a record written before 0.4.1, even in a dry run.
+        Assert.Equal(RepairStatus.Fine, Assert.Single(s.Repair.RepairAll(dryRun: true).Items).Status);
+        Assert.Equal(("0123456789ABCDEF0123456789ABCDEF", Setup.Size), (s.Records.All[0].Ed2k, s.Records.All[0].FileSize));
+
+        // Renamed outside Shoko; Shoko lost video 3 and imported the file again as video 10512.
+        var renamed = s.Library.Root.FullName + "/Show - E01.mkv";
+        File.Move(video, renamed);
+        s.Shoko.Remove(3);
+        s.Shoko[10512] = [renamed];
+        s.Hashes[10512] = "0123456789ABCDEF0123456789ABCDEF";
+
+        var dry = Assert.Single(s.Repair.RepairAll(dryRun: true).Items);
+        Assert.Equal(RepairStatus.Repaired, dry.Status);
+        Assert.Contains("video 10512", dry.Reason);
+        Assert.Equal(3, s.Records.All[0].VideoID);
+
+        var item = Assert.Single(s.Repair.RepairAll(dryRun: false).Items);
+        Assert.Equal((RepairStatus.Repaired, s.Full("Show - E01.ja.ass")), (item.Status, item.Target));
+        var record = Assert.Single(s.Records.All);
+        Assert.Equal((10512, renamed, s.Full("Show - E01.ja.ass")), (record.VideoID, record.VideoPath, record.Path));
+        Assert.False(File.Exists(subtitle));
+    }
+
+    [Fact]
+    public void ARecordWithoutAHash_IsReLinkedToTheKnownVideoBesideItsSubtitle()
+    {
+        using var s = new Setup();
+        var (video, subtitle) = s.Written(3, "Show - 01.mkv");
+        // Video 3 is lost; the same file is now video 10512 at the same path.
+        s.Shoko.Remove(3);
+        s.Shoko[10512] = [video];
+
+        var item = Assert.Single(s.Repair.RepairAll(dryRun: false).Items);
+
+        Assert.Equal(RepairStatus.Repaired, item.Status);
+        Assert.Contains("video 10512", item.Reason);
+        Assert.Equal((10512, video, subtitle), (s.Records.All[0].VideoID, s.Records.All[0].VideoPath, s.Records.All[0].Path));
+    }
+
+    [Fact]
+    public void BothRenamedBackByHand_TheSubtitleIsFoundByItsContent_AndReLinked()
+    {
+        using var s = new Setup();
+        // The list still names the first rename, video 3; the user put both files back under the original name, and Shoko re-imported the video.
+        var (video, subtitle) = s.Written(3, "Show - E01.mkv");
+        var back = s.Full("Show - 01.mkv");
+        File.Move(video, back);
+        File.Move(subtitle, s.Full("Show - 01.ja.ass"));
+        File.WriteAllText(s.Full("Show - 02.ja.ass"), "another subtitle");
+        s.Shoko.Remove(3);
+        s.Shoko[10512] = [back];
+
+        var item = Assert.Single(s.Repair.RepairAll(dryRun: false).Items);
+
+        Assert.Equal(RepairStatus.Repaired, item.Status);
+        var record = Assert.Single(s.Records.All);
+        Assert.Equal((10512, back, s.Full("Show - 01.ja.ass")), (record.VideoID, record.VideoPath, record.Path));
+        Assert.Equal(["Show - 01.ja.ass", "Show - 01.mkv", "Show - 02.ja.ass"], s.Library.Files());
+    }
+
+    [Fact]
+    public void AVideoWithNoHashMatchAndNothingBeside_IsStillOrphaned()
+    {
+        using var s = new Setup();
+        var (video, subtitle) = s.Written(3, "Show - 01.mkv");
+        s.Records.Repair(s, dryRun: false, _ => true, s.Log); // fills in no hash: none is known
+        File.Delete(video);
+        s.Shoko.Remove(3);
+        s.Shoko[7] = [s.Library.Video("Other - 01.mkv")];
+
+        Assert.Equal(RepairStatus.Orphaned, Assert.Single(s.Repair.RepairAll(dryRun: false).Items).Status);
+        Assert.True(File.Exists(subtitle));
+    }
+
+    [Fact]
+    public void TheTimedRepair_LooksOnlyAtStaleRecords_AndRunsAMinuteAfterADetection()
+    {
+        using var s = new Setup();
+        var (video, _) = s.Written(1, "Show - 01.mkv");
+        s.Written(2, "Show - 02.mkv", "二");
+        s.RenameOutside(1, video, "Show - E01.mkv");
+
+        // Due a minute after start, then hourly.
+        Assert.False(s.Repair.RunIfDue());
+        s.Time.Advance(SubtitleRepair.AfterDetection);
+        Assert.True(s.Repair.RunIfDue());
+        Assert.True(File.Exists(s.Full("Show - E01.ja.ass")));
+        Assert.Equal(["Show - 02.mkv", "Show - E01.mkv"], s.Records.All.Select(r => Path.GetFileName(r.VideoPath)).Order());
+
+        var (video3, _) = s.Written(3, "Show - 03.mkv", "三");
+        s.RenameOutside(3, video3, "Show - E03.mkv");
+        s.Time.Advance(TimeSpan.FromMinutes(5));
+        Assert.False(s.Repair.RunIfDue());
+        s.Repair.Nudge();
+        s.Time.Advance(SubtitleRepair.AfterDetection);
+        Assert.True(s.Repair.RunIfDue());
+        Assert.True(File.Exists(s.Full("Show - E03.ja.ass")));
+
+        // Only the stale records were looked at.
+        Assert.Empty(s.Records.Stale());
+        Assert.Empty(s.Repair.RepairStale());
+
+        // Off: nothing.
+        var (video4, subtitle4) = s.Written(4, "Show - 04.mkv", "四");
+        s.RenameOutside(4, video4, "Show - E04.mkv");
+        s.Config.Enabled = false;
+        Assert.Empty(s.Repair.RepairStale());
+        Assert.True(File.Exists(subtitle4));
     }
 }

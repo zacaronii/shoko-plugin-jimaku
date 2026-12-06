@@ -336,6 +336,8 @@ public sealed class SubtitleService
                 AnidbAnimeID = job.AnidbAnimeID,
                 SeriesTitle = job.Title,
                 EpisodeNumber = job.EpisodeNumber,
+                Ed2k = job.Ed2k,
+                FileSize = job.FileSize,
             });
             written++;
             _logger.LogInformation("Wrote {Target} from Jimaku entry {EntryID} ({Entry}), file {File}{Inner}, for {Description}.",
