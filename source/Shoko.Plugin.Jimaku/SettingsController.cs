@@ -23,6 +23,7 @@ public class SettingsController(
     IUserService users,
     SubtitleQueue queue,
     ReportService report,
+    SubtitleRepair repair,
     ILogger<SettingsController> logger) : ControllerBase
 {
     /// <summary>The current settings, without the key.</summary>
@@ -131,6 +132,37 @@ public class SettingsController(
         {
             return UndoText(report.UndoAll());
         });
+    }
+
+    /// <summary>
+    /// Renames the subtitles the plugin wrote whose video was renamed outside
+    /// Shoko, to match the video; with <paramref name="dryRun"/> (the
+    /// default), only lists what it would do.
+    /// </summary>
+    /// <param name="dryRun">Only list; rename nothing.</param>
+    [HttpPost("repair")]
+    public ActionResult<RepairResult> Repair([FromQuery] bool dryRun = true)
+    {
+        if (Admin() is { } refused)
+            return refused;
+        try
+        {
+            return repair.RepairAll(dryRun);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Unable to repair the subtitle names.");
+            return BadRequest(new SettingsMessage("Unable to repair the subtitle names; see the log."));
+        }
+    }
+
+    /// <summary>The last repair or check started from the page; no content when there was none.</summary>
+    [HttpGet("repair")]
+    public ActionResult<RepairResult> LastRepair()
+    {
+        if (Admin() is { } refused)
+            return refused;
+        return repair.Last is { } last ? last : NoContent();
     }
 
     /// <summary>The last scan and the per-series report.</summary>

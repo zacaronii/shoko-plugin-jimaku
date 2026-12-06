@@ -164,6 +164,34 @@ written. Their encoding is kept as uploaded.
   it. The plugin then updates its list. If a subtitle it wrote stayed behind,
   it moves it to the new name itself, unless something is already there.
 
+### Videos renamed outside Shoko
+
+When another tool renames or moves a video after its subtitle was written,
+the subtitle keeps the old name and no longer matches. Shoko finds the
+video again on its next scan (by its hash), and the plugin can then follow:
+
+- **Check subtitle names (dry run)** on the plugin's page lists, for every
+  subtitle in `written-subtitles.json`, what it would do. **Repair subtitle
+  names** does it. Both are also `POST
+  /api/plugin/jimaku/settings/repair?dryRun=true|false` (admins; dry run
+  unless told otherwise).
+- For a subtitle whose video is no longer at the recorded path, the video's
+  current file is asked of Shoko by the video's ID, and the subtitle is
+  renamed to the video's new name in the video's folder, keeping its
+  ending (`New Name.ja.ass`).
+- The result lists each subtitle as **renamed**, **fine**, **orphaned**
+  (Shoko no longer has the video, or cannot tell which of its files it
+  belongs to: the subtitle stays where it is, listed with its series and
+  episode so you can find it), **conflict** (a file is already at the new
+  name: nothing is overwritten) or **missing** (the subtitle itself is
+  gone).
+- It also runs for one video when Shoko reports one of its files hashed
+  or removed (which is how Shoko notices a rename it did not make),
+  following **Enabled** and **Dry run**.
+
+It never deletes a file, never overwrites one, and only renames files the
+plugin wrote.
+
 ### Undo
 
 **Undo all written subtitles** (on the plugin's page) deletes every file
@@ -311,6 +339,9 @@ every file is written to a temporary folder.
 
 ## Changes
 
+- **0.4.0**: subtitles follow videos renamed outside Shoko: **Check** and
+  **Repair subtitle names** on the page (dry run first), and automatically
+  when Shoko notices the rename.
 - **0.3.0**: an embedded track labelled Japanese whose text is not (read
   out of MKV files), or whose title says English, no longer skips the
   file; a per-series always-fetch list with a **Fetch anyway** button in

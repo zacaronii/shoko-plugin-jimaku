@@ -51,7 +51,7 @@ public class ControllerTests
         var users = new Mock<IUserService>();
         users.Setup(u => u.GetUserByID(5)).Returns(user.Object);
         // The queue and the report are never reached by these requests.
-        return new SettingsController(store.Provider(), users.Object, null!, null!, NullLogger<SettingsController>.Instance)
+        return new SettingsController(store.Provider(), users.Object, null!, null!, null!, NullLogger<SettingsController>.Instance)
         {
             ControllerContext = new ControllerContext
             {
@@ -108,6 +108,8 @@ public class ControllerTests
         Assert.IsType<ForbidResult>(controller.UndoSeries(100).Result);
         Assert.IsType<ForbidResult>(controller.FetchAnyway(100).Result);
         Assert.IsType<ForbidResult>(controller.RespectEmbedded(100).Result);
+        Assert.IsType<ForbidResult>(controller.Repair(dryRun: false).Result);
+        Assert.IsType<ForbidResult>(controller.LastRepair().Result);
         Assert.IsType<ForbidResult>(controller.Save(new JimakuSettingsUpdate { DryRun = false, ApiKey = "stolen" }));
 
         Assert.Equal(0, store.Saves);
