@@ -18,6 +18,25 @@
   "is_meta": false,
   "releases": [
     {
+      "version": "0.5.0",
+      "tag": "v0.5.0",
+      "released_at": "2026-12-08T01:55:15.4356545Z",
+      "channel": "Stable",
+      "release_notes": "removed duplicates no longer leave orphaned subtitles: when a\nfile is removed, the episode\u0027s other copies are checked for a subtitle\nof their own, and an orphan the plugin wrote is deleted after a day,\nonly while still exactly as written and with its folder reachable\n(**Clean up orphaned subtitles**, on by default; follows Dry run).",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/zacaronii/shoko-plugin-jimaku/releases/download/v0.5.0/Jimaku-v0.5.0-any.zip",
+          "checksum": "sha256:fe5439dc1f0d367fac023834fc8961642c9fc571fb0ad0ce94d4b911269bdd06",
+          "packed_size": 258966,
+          "unpacked_size": 868016
+        }
+      ]
+    },
+    {
       "version": "0.4.1",
       "tag": "v0.4.1",
       "released_at": "2026-12-06T13:47:10.0629773Z",
