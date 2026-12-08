@@ -40,6 +40,7 @@ public class SettingsController(
             ApiKeySet = !string.IsNullOrEmpty(c.ApiKey),
             SkipIfEmbeddedJapanese = c.SkipIfEmbeddedJapanese,
             UseArchives = c.UseArchives,
+            CleanUpOrphans = c.CleanUpOrphans,
             PreferredFormats = c.PreferredFormats,
             ExcludedSeries = [.. (c.ExcludedSeries ?? []).Order()],
             AlwaysFetchSeries = [.. (c.AlwaysFetchSeries ?? []).Order()],
@@ -68,6 +69,8 @@ public class SettingsController(
             c.SkipIfEmbeddedJapanese = skipEmbedded;
         if (body.UseArchives is { } archives)
             c.UseArchives = archives;
+        if (body.CleanUpOrphans is { } cleanUp)
+            c.CleanUpOrphans = cleanUp;
         if (!string.IsNullOrWhiteSpace(body.PreferredFormats))
             c.PreferredFormats = body.PreferredFormats.Trim();
         if (!string.IsNullOrWhiteSpace(body.ApiKey))
@@ -337,6 +340,9 @@ public sealed class JimakuSettings
     /// <summary>Use ZIP archives when there is no single file.</summary>
     public bool UseArchives { get; set; }
 
+    /// <summary>Whether orphaned subtitles are cleaned up after a day.</summary>
+    public bool CleanUpOrphans { get; set; }
+
     /// <summary>Formats, best first.</summary>
     public string PreferredFormats { get; set; } = string.Empty;
 
@@ -382,6 +388,9 @@ public sealed class JimakuSettingsUpdate
 
     /// <summary>Use ZIP archives when there is no single file; null keeps it.</summary>
     public bool? UseArchives { get; set; }
+
+    /// <summary>Whether orphaned subtitles are cleaned up after a day.</summary>
+    public bool? CleanUpOrphans { get; set; }
 
     /// <summary>Formats, best first; empty keeps them.</summary>
     public string? PreferredFormats { get; set; }

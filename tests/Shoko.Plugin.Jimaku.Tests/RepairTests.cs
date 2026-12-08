@@ -348,4 +348,183 @@ public class RepairTests
         Assert.Empty(s.Repair.RepairStale());
         Assert.True(File.Exists(subtitle4));
     }
+
+    // ---- Orphan cleanup (0.5.0)
+
+    private static readonly TimeSpan Day = SubtitleRepair.OrphanGrace;
+
+    /// <summary>A written subtitle whose video was deleted and that Shoko no longer has.</summary>
+    private static (string Video, string Subtitle) Deleted(Setup s, int id = 1, string relative = "Show/Show - 01.mkv")
+    {
+        var (video, subtitle) = s.Written(id, relative);
+        File.Delete(video);
+        s.Shoko.Remove(id);
+        return (video, subtitle);
+    }
+
+    [Fact]
+    public void AnOrphan_IsCleanedUp_OnlyOnceItHasBeenOrphanedForADay()
+    {
+        using var s = new Setup();
+        var (_, subtitle) = Deleted(s);
+
+        Assert.Equal(RepairStatus.Orphaned, Assert.Single(s.Repair.RepairStale()).Status);
+        Assert.Equal(s.Time.Now, Assert.Single(s.Records.All).OrphanedSince);
+        s.Time.Advance(Day - TimeSpan.FromHours(1));
+        Assert.Equal(RepairStatus.Orphaned, Assert.Single(s.Repair.RepairStale()).Status);
+        Assert.True(File.Exists(subtitle));
+
+        s.Time.Advance(TimeSpan.FromHours(2));
+        var item = Assert.Single(s.Repair.RepairStale());
+
+        Assert.Equal((RepairStatus.Cleaned, subtitle), (item.Status, item.Path));
+        Assert.False(File.Exists(subtitle));
+        Assert.Empty(s.Records.All);
+    }
+
+    [Fact]
+    public void AChangedOrphan_IsKept()
+    {
+        using var s = new Setup();
+        var (_, subtitle) = Deleted(s);
+        s.Repair.RepairStale();
+        File.WriteAllText(subtitle, "edited by hand");
+        s.Time.Advance(Day * 2);
+
+        var item = Assert.Single(s.Repair.RepairStale());
+
+        Assert.Equal(RepairStatus.Orphaned, item.Status);
+        Assert.Contains("changed", item.Reason);
+        Assert.Equal("edited by hand", File.ReadAllText(subtitle));
+        Assert.Single(s.Records.All);
+    }
+
+    [Fact]
+    public void AnOrphanWhoseFolderIsGone_IsNotCleanedUp_AndKeepsItsEntry()
+    {
+        using var s = new Setup();
+        Deleted(s, 1, "Offline/Show - 01.mkv");
+        s.Repair.RepairStale();
+        Directory.Delete(s.Full("Offline"), recursive: true); // as a drive that went away looks
+        s.Time.Advance(Day * 2);
+
+        var item = Assert.Single(s.Repair.RepairStale());
+
+        Assert.Equal(RepairStatus.Orphaned, item.Status);
+        Assert.Contains("cannot be reached", item.Reason);
+        Assert.Single(s.Records.All);
+    }
+
+    [Fact]
+    public void AVideoWithNoReachableFile_IsNeverCleanedUp()
+    {
+        using var s = new Setup();
+        var (video, subtitle) = s.Written(1, "Show - 01.mkv");
+        File.Delete(video);
+        s.Shoko[1] = []; // Shoko still has the video, but cannot reach a file of it (offline)
+        s.Repair.RepairStale();
+        s.Time.Advance(Day * 3);
+
+        Assert.Equal(RepairStatus.Orphaned, Assert.Single(s.Repair.RepairStale()).Status);
+        Assert.True(File.Exists(subtitle));
+        Assert.Null(Assert.Single(s.Records.All).OrphanedSince);
+    }
+
+    [Fact]
+    public void DryRun_ListsTheCleanup_AndDeletesNothing()
+    {
+        using var s = new Setup();
+        var (_, subtitle) = Deleted(s);
+        s.Config.DryRun = true;
+        s.Repair.RepairStale();
+        s.Time.Advance(Day * 2);
+
+        Assert.Equal(RepairStatus.Cleaned, Assert.Single(s.Repair.RepairStale()).Status);
+        Assert.Equal(RepairStatus.Cleaned, Assert.Single(s.Repair.RepairAll(dryRun: true).Items).Status);
+        Assert.True(File.Exists(subtitle));
+        Assert.Single(s.Records.All);
+    }
+
+    [Fact]
+    public void WithCleanupOff_OrphansAreOnlyListed()
+    {
+        using var s = new Setup();
+        var (_, subtitle) = Deleted(s);
+        s.Config.CleanUpOrphans = false;
+        s.Repair.RepairStale();
+        s.Time.Advance(Day * 5);
+
+        Assert.Equal(RepairStatus.Orphaned, Assert.Single(s.Repair.RepairStale()).Status);
+        Assert.True(File.Exists(subtitle));
+    }
+
+    [Fact]
+    public void AVideoThatComesBack_StartsTheWaitOver()
+    {
+        using var s = new Setup();
+        var (video, subtitle) = s.Written(1, "Show - 01.mkv");
+        var bytes = File.ReadAllBytes(video);
+        File.Delete(video);
+        s.Shoko.Remove(1);
+        s.Repair.RepairStale();
+        s.Time.Advance(TimeSpan.FromHours(20));
+
+        // Back (a drive remounted, a file restored).
+        File.WriteAllBytes(video, bytes);
+        s.Shoko[1] = [video];
+        Assert.Equal(RepairStatus.Fine, Assert.Single(s.Repair.RepairAll(dryRun: false).Items).Status);
+        Assert.Null(Assert.Single(s.Records.All).OrphanedSince);
+
+        // Gone again: the day starts from now.
+        File.Delete(video);
+        s.Shoko.Remove(1);
+        s.Repair.RepairStale();
+        s.Time.Advance(TimeSpan.FromHours(5));
+        Assert.Equal(RepairStatus.Orphaned, Assert.Single(s.Repair.RepairStale()).Status);
+        Assert.True(File.Exists(subtitle));
+    }
+
+    [Fact]
+    public void AVideoShokoImportedAgain_IsReLinked_NotCleanedUp()
+    {
+        using var s = new Setup();
+        var (video, subtitle) = s.Written(1, "Show - 01.mkv");
+        s.Hashes[1] = "abc";
+        s.Repair.RepairAll(dryRun: false); // fills in the hash
+        s.Shoko.Remove(1);
+        s.Hashes.Remove(1);
+        s.Shoko[7] = [video];
+        s.Hashes[7] = "abc";
+        s.Time.Advance(Day * 2);
+
+        var item = Assert.Single(s.Repair.RepairAll(dryRun: false).Items);
+
+        Assert.Equal(RepairStatus.Repaired, item.Status);
+        Assert.True(File.Exists(subtitle));
+        Assert.Equal(7, Assert.Single(s.Records.All).VideoID);
+    }
+
+    [Fact]
+    public void ARemovedDuplicateFile_WhoseKeptCopyHasItsOwnSubtitle_IsCleanedUp()
+    {
+        using var s = new Setup();
+        var (first, firstSubtitle) = s.Written(1, "Show - 01.mkv", "一");
+        // A second file of the same video (same hash to Shoko), with its own subtitle.
+        var second = s.Library.Video("Show - 01 copy.mkv");
+        var secondSubtitle = Sidecars.TargetPath(second, "ja", "ass");
+        File.WriteAllBytes(secondSubtitle, Subs.Ass("二"));
+        s.Records.Add(new SidecarRecord { VideoID = 1, VideoPath = second, Path = secondSubtitle, Sha256 = Sidecars.Hash(Subs.Ass("二")), SeriesTitle = "Test Show", EpisodeNumber = 1 });
+        // The first file is deleted as a duplicate.
+        File.Delete(first);
+        s.Shoko[1] = [second];
+
+        s.Repair.RepairStale();
+        s.Time.Advance(Day + TimeSpan.FromHours(1));
+        var item = Assert.Single(s.Repair.RepairStale());
+
+        Assert.Equal((RepairStatus.Cleaned, firstSubtitle), (item.Status, item.Path));
+        Assert.False(File.Exists(firstSubtitle));
+        Assert.True(File.Exists(secondSubtitle));
+        Assert.Equal(secondSubtitle, Assert.Single(s.Records.All).Path);
+    }
 }

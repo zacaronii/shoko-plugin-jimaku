@@ -163,7 +163,11 @@ public sealed class SubtitleQueue : BackgroundService
         }
 
         if (_videos is not null)
+        {
             _videos.VideoFileRelocated += OnFileRelocated;
+            _videos.VideoFileDeleted += OnFileDeleted;
+        }
+
         return base.StartAsync(cancellationToken);
     }
 
@@ -177,7 +181,11 @@ public sealed class SubtitleQueue : BackgroundService
         }
 
         if (_videos is not null)
+        {
             _videos.VideoFileRelocated -= OnFileRelocated;
+            _videos.VideoFileDeleted -= OnFileDeleted;
+        }
+
         return base.StopAsync(cancellationToken);
     }
 
@@ -244,6 +252,28 @@ public sealed class SubtitleQueue : BackgroundService
         }
 
         Enqueue(videoID);
+    }
+
+    /// <summary>
+    /// A file Shoko removed (a deleted duplicate, say) that had a subtitle the
+    /// plugin wrote: the episode's other videos are queued, so a copy that is
+    /// kept gets a subtitle for its own release when it has none. Nothing is
+    /// queued for a removed file the plugin never wrote for. Answers how many
+    /// videos were queued.
+    /// </summary>
+    /// <param name="videoID">The removed file's video.</param>
+    /// <param name="path">The removed file.</param>
+    /// <param name="episodeVideoIDs">The videos of the removed file's episodes that still have a file.</param>
+    internal int HandleDeleted(int videoID, string path, IEnumerable<int> episodeVideoIDs)
+    {
+        if (!_records.All.Any(r => r.VideoID == videoID || string.Equals(r.VideoPath, path, StringComparison.Ordinal)))
+            return 0;
+        var ids = episodeVideoIDs.Where(id => id > 0).Distinct().ToList();
+        foreach (var id in ids)
+            Enqueue(id);
+        if (ids.Count > 0)
+            _logger.LogInformation("{Path} was removed; checking {Count} other video(s) of its episode for a subtitle.", path, ids.Count);
+        return ids.Count;
     }
 
     /// <summary>
@@ -518,6 +548,22 @@ public sealed class SubtitleQueue : BackgroundService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Unable to queue a video after its release search.");
+        }
+    }
+
+    private void OnFileDeleted(object? sender, VideoFileEventArgs e)
+    {
+        try
+        {
+            var others = e.Episodes
+                .SelectMany(ep => ep.Videos)
+                .Where(v => v.IsRecognized && !v.IsIgnored && v.Files.Any(f => f.IsAvailable && !string.Equals(f.Path, e.Path, StringComparison.Ordinal)))
+                .Select(v => v.LocalID);
+            HandleDeleted(e.Video.LocalID, e.Path, others);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to handle a removed file.");
         }
     }
 

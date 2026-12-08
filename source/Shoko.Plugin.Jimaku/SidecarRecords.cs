@@ -51,7 +51,18 @@ public sealed class SidecarRecord
 
     /// <summary>The video's size in bytes, with <see cref="Ed2k"/>; 0 when not known.</summary>
     public long FileSize { get; set; }
+
+    /// <summary>When a repair first found the subtitle orphaned in a way that can be cleaned up; null otherwise.</summary>
+    public DateTimeOffset? OrphanedSince { get; set; }
 }
+
+/// <summary>
+/// How a repair cleans up orphaned subtitles.
+/// </summary>
+/// <param name="Now">The time of this repair.</param>
+/// <param name="After">How long a subtitle must have been orphaned first.</param>
+/// <param name="Enabled">Whether to clean up at all; when off, orphans are only listed.</param>
+public sealed record OrphanCleanup(DateTimeOffset Now, TimeSpan After, bool Enabled);
 
 /// <summary>
 /// What undoing did.
@@ -196,8 +207,8 @@ public sealed class SidecarRecords
     /// imported again under a new ID is found by its ED2K hash and size, or
     /// as the known video beside the subtitle, and the record is re-linked;
     /// a subtitle that was renamed by hand is found by its SHA-256 in the
-    /// folders it is likely in. Never deletes, never overwrites, and only
-    /// touches files in this list. With <paramref name="dryRun"/>, renames
+    /// folders it is likely in. Never overwrites, only touches files in this
+    /// list, and deletes only orphans with <paramref name="cleanup"/>. With <paramref name="dryRun"/>, renames
     /// and re-links nothing; only a missing hash and size of a video that
     /// still has its ID are filled in.
     /// </summary>
@@ -205,18 +216,93 @@ public sealed class SidecarRecords
     /// <param name="dryRun">Only list what would be done.</param>
     /// <param name="which">The records to look at.</param>
     /// <param name="logger">Where renames and problems are logged.</param>
-    public IReadOnlyList<RepairItem> Repair(IVideoFinder finder, bool dryRun, Func<SidecarRecord, bool> which, ILogger logger)
+    /// <param name="cleanup">
+    /// When given, an orphan that can safely go (Shoko no longer has its
+    /// video, or the video's files all have their own subtitles) is deleted
+    /// once it has been orphaned for <see cref="OrphanCleanup.After"/>, and
+    /// its record forgotten: only while still exactly as written and with its
+    /// folders reachable. A dry run only lists it.
+    /// </param>
+    public IReadOnlyList<RepairItem> Repair(IVideoFinder finder, bool dryRun, Func<SidecarRecord, bool> which, ILogger logger, OrphanCleanup? cleanup = null)
     {
         lock (_lock)
         {
             var items = new List<RepairItem>();
             var changed = false;
             var all = Load();
-            foreach (var record in all.Where(which).ToList())
+            var looked = all.Where(which).ToList();
+            var orphanedNow = new HashSet<SidecarRecord>();
+            var forget = new List<SidecarRecord>();
+            foreach (var record in looked)
             {
                 var notes = new List<string>();
                 RepairItem Item(string status, string reason, string? target = null)
                     => new(status, record.VideoID, record.SeriesTitle, record.EpisodeNumber, record.Path, target, notes.Count > 0 ? string.Join("; ", notes) + "; " + reason : reason);
+
+                // An orphan: listed, and when it can safely go and has been orphaned long enough, cleaned up.
+                void Orphan(string reason, string subtitlePath, bool cleanable)
+                {
+                    if (!cleanable || cleanup is null)
+                    {
+                        items.Add(Item(RepairStatus.Orphaned, reason));
+                        return;
+                    }
+
+                    orphanedNow.Add(record);
+                    if (record.OrphanedSince is null)
+                    {
+                        record.OrphanedSince = cleanup.Now;
+                        changed = true;
+                    }
+
+                    if (!cleanup.Enabled || cleanup.Now - record.OrphanedSince.Value < cleanup.After)
+                    {
+                        items.Add(Item(RepairStatus.Orphaned, cleanup.Enabled ? $"{reason}; cleaned up once orphaned for a day (since {record.OrphanedSince.Value:yyyy-MM-dd HH:mm} UTC)" : reason));
+                        return;
+                    }
+
+                    var videoFolder = System.IO.Path.GetDirectoryName(record.VideoPath);
+                    var subtitleFolder = System.IO.Path.GetDirectoryName(subtitlePath);
+                    if (string.IsNullOrEmpty(videoFolder) || string.IsNullOrEmpty(subtitleFolder) || !Directory.Exists(videoFolder) || !Directory.Exists(subtitleFolder))
+                    {
+                        // A drive that is offline looks like a deleted video; leave it until the folder is back.
+                        items.Add(Item(RepairStatus.Orphaned, $"{reason}; its folder cannot be reached, so it is not cleaned up"));
+                        return;
+                    }
+
+                    if (!File.Exists(subtitlePath))
+                    {
+                        if (!dryRun)
+                            forget.Add(record);
+                        items.Add(Item(RepairStatus.Cleaned, dryRun ? $"{reason}; the subtitle is already gone, so its entry would be forgotten" : $"{reason}; the subtitle is already gone, so its entry is forgotten"));
+                        return;
+                    }
+
+                    if (Sidecars.HashFile(subtitlePath) != record.Sha256)
+                    {
+                        items.Add(Item(RepairStatus.Orphaned, $"{reason}; it was changed after the plugin wrote it, so it is kept"));
+                        return;
+                    }
+
+                    if (dryRun)
+                    {
+                        items.Add(Item(RepairStatus.Cleaned, $"{reason}; would be deleted"));
+                        return;
+                    }
+
+                    try
+                    {
+                        File.Delete(subtitlePath);
+                        forget.Add(record);
+                        logger.LogInformation("Cleaned up the orphaned subtitle {Path} ({Reason}).", subtitlePath, reason);
+                        items.Add(Item(RepairStatus.Cleaned, $"{reason}; deleted"));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        logger.LogWarning("Unable to delete the orphaned subtitle {Path}: {Message}", subtitlePath, ex.Message);
+                        items.Add(Item(RepairStatus.Orphaned, $"{reason}; unable to delete it: {ex.Message}"));
+                    }
+                }
 
                 // The video: by its ID, else by its hash and size.
                 var video = finder.ByID(record.VideoID);
@@ -243,7 +329,7 @@ public sealed class SidecarRecords
 
                 if (video is null)
                 {
-                    items.Add(Item(RepairStatus.Orphaned, "Shoko no longer has this video; the subtitle is left where it is"));
+                    Orphan(cleanup?.Enabled == true ? "Shoko no longer has this video" : "Shoko no longer has this video; the subtitle is left where it is", subtitle, cleanable: true);
                     continue;
                 }
 
@@ -264,7 +350,7 @@ public sealed class SidecarRecords
                     }
                     else if (video.Paths.Count is 0)
                     {
-                        items.Add(Item(RepairStatus.Orphaned, "Shoko has no file of this video that can be reached; the subtitle is left where it is"));
+                        Orphan("Shoko has no file of this video that can be reached; the subtitle is left where it is", subtitle, cleanable: false);
                         continue;
                     }
                     else
@@ -281,9 +367,10 @@ public sealed class SidecarRecords
 
                         if (candidates.Count is not 1)
                         {
-                            items.Add(Item(RepairStatus.Orphaned, candidates.Count is 0
-                                ? "the video's files all have their own subtitles; the subtitle is left where it is"
-                                : "the video has several files and it is not clear which one this subtitle belongs to; it is left where it is"));
+                            if (candidates.Count is 0)
+                                Orphan(cleanup?.Enabled == true ? "the video's files all have their own subtitles" : "the video's files all have their own subtitles; the subtitle is left where it is", subtitle, cleanable: true);
+                            else
+                                Orphan("the video has several files and it is not clear which one this subtitle belongs to; it is left where it is", subtitle, cleanable: false);
                             continue;
                         }
 
@@ -364,6 +451,19 @@ public sealed class SidecarRecords
                     logger.LogWarning("Unable to rename the subtitle {Path} to {Target}: {Message}", subtitle, target, ex.Message);
                     items.Add(Item(File.Exists(target) ? RepairStatus.Conflict : RepairStatus.Orphaned, $"unable to rename it: {ex.Message}", target));
                 }
+            }
+
+            // A record no longer orphaned (its video came back, or it was re-linked) starts over.
+            foreach (var record in looked.Where(r => r.OrphanedSince is not null && !orphanedNow.Contains(r)))
+            {
+                record.OrphanedSince = null;
+                changed = true;
+            }
+
+            if (forget.Count > 0)
+            {
+                all.RemoveAll(forget.Contains);
+                changed = true;
             }
 
             if (changed)

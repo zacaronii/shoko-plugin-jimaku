@@ -176,4 +176,35 @@ public class QueueTests
         await s.Run();
         Assert.Equal(0, s.Queue.PendingCount);
     }
+
+    [Fact]
+    public async Task ARemovedFileWithAWrittenSubtitle_QueuesTheEpisodesOtherCopies()
+    {
+        using var s = new Setup();
+        var first = s.Ready(1, "Show/Test Show - 01.mkv", 1);
+        s.Queue.Enqueue(1);
+        s.H.Time.Advance(TimeSpan.FromHours(1));
+        await s.Run();
+        Assert.Single(s.H.Records.All);
+
+        // A second copy of the episode; the first is deleted as a duplicate.
+        s.Ready(2, "Show/Test Show - 01 [BD].mkv", 1);
+        File.Delete(first);
+
+        Assert.Equal(1, s.Queue.HandleDeleted(1, first, [2]));
+        s.H.Time.Advance(TimeSpan.FromHours(1));
+        await s.Run();
+
+        Assert.Contains("Show/Test Show - 01 [BD].ja.ass", s.H.Library.Files());
+    }
+
+    [Fact]
+    public void ARemovedFileThePluginNeverWroteFor_QueuesNothing()
+    {
+        using var s = new Setup();
+        s.Ready(2, "Show/Test Show - 01 [BD].mkv", 1);
+
+        Assert.Equal(0, s.Queue.HandleDeleted(1, "/somewhere/else.mkv", [2]));
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
 }

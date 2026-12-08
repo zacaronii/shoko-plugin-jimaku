@@ -24,8 +24,11 @@ public static class RepairStatus
     /// <summary>The video and its subtitle are where the list says.</summary>
     public const string Fine = "fine";
 
-    /// <summary>Shoko no longer has the video, or cannot tell which file is its; the subtitle is left where it is.</summary>
+    /// <summary>Shoko no longer has the video, or cannot tell which file is its; the subtitle is left where it is (for now).</summary>
     public const string Orphaned = "orphaned";
+
+    /// <summary>An orphan deleted (or would be, in a dry run) after a day, still exactly as written; its entry is forgotten.</summary>
+    public const string Cleaned = "cleaned";
 
     /// <summary>Another file is already at the new name; nothing is overwritten.</summary>
     public const string Conflict = "conflict";
@@ -109,7 +112,10 @@ public sealed class ShokoVideoFinder(IVideoService videos) : IVideoFinder
 /// the video's current file is asked of Shoko by the video's ID, and the
 /// subtitle is renamed to the video's new name, keeping its <c>.ja.ass</c>
 /// ending. Only files in the list of written subtitles are touched, nothing
-/// is ever deleted or overwritten, and a dry run only lists what it would do.
+/// is overwritten, and a dry run only lists what it would do. An orphan
+/// (Shoko no longer has its video, or the video's files all have their own
+/// subtitles) is deleted once orphaned for a day, when unchanged and its
+/// folders are reachable, unless cleanup is turned off.
 /// Runs from the page; for one video when Shoko reports one of its files
 /// hashed or removed; and on its own, for the records whose files are not
 /// where the list says, a minute after Shoko detects a new file (a rename
@@ -123,6 +129,9 @@ public sealed class SubtitleRepair : BackgroundService
 
     /// <summary>How often the timed repair runs otherwise.</summary>
     internal static readonly TimeSpan Every = TimeSpan.FromHours(1);
+
+    /// <summary>How long a subtitle must have been orphaned before it is cleaned up.</summary>
+    internal static readonly TimeSpan OrphanGrace = TimeSpan.FromDays(1);
 
     private readonly SidecarRecords _records;
 
@@ -169,13 +178,14 @@ public sealed class SubtitleRepair : BackgroundService
     /// </summary>
     public RepairResult RepairAll(bool dryRun)
     {
-        var items = _records.Repair(_finder, dryRun, _ => true, _logger);
+        var items = _records.Repair(_finder, dryRun, _ => true, _logger, Cleanup(_config()));
         var result = new RepairResult(dryRun, _time.GetUtcNow(), items);
         _last = result;
         var counts = result.Counts;
         _logger.LogInformation(
-            "Subtitle repair{DryRun}: {Repaired} {Verb}, {Fine} fine, {Orphaned} orphaned, {Conflict} conflicts, {Missing} missing.",
+            "Subtitle repair{DryRun}: {Repaired} {Verb}, {Cleaned} {CleanVerb}, {Fine} fine, {Orphaned} orphaned, {Conflict} conflicts, {Missing} missing.",
             dryRun ? " (dry run)" : string.Empty, counts.GetValueOrDefault(RepairStatus.Repaired), dryRun ? "would be renamed" : "renamed",
+            counts.GetValueOrDefault(RepairStatus.Cleaned), dryRun ? "would be cleaned up" : "cleaned up",
             counts.GetValueOrDefault(RepairStatus.Fine), counts.GetValueOrDefault(RepairStatus.Orphaned), counts.GetValueOrDefault(RepairStatus.Conflict), counts.GetValueOrDefault(RepairStatus.Missing));
         return result;
     }
@@ -189,7 +199,7 @@ public sealed class SubtitleRepair : BackgroundService
         var config = _config();
         if (!config.Enabled || videoID <= 0)
             return [];
-        return _records.Repair(_finder, config.DryRun, r => r.VideoID == videoID, _logger);
+        return _records.Repair(_finder, config.DryRun, r => r.VideoID == videoID, _logger, Cleanup(config));
     }
 
     /// <summary>
@@ -205,11 +215,16 @@ public sealed class SubtitleRepair : BackgroundService
         var stale = _records.Stale().ToHashSet();
         if (stale.Count is 0)
             return [];
-        var items = _records.Repair(_finder, config.DryRun, stale.Contains, _logger);
+        var items = _records.Repair(_finder, config.DryRun, stale.Contains, _logger, Cleanup(config));
+        var cleaned = items.Count(i => i.Status == RepairStatus.Cleaned);
+        if (cleaned > 0)
+            _logger.LogInformation("Timed subtitle repair{DryRun}: {Count} orphaned subtitles {Verb}.", config.DryRun ? " (dry run)" : string.Empty, cleaned, config.DryRun ? "would be cleaned up" : "cleaned up");
         _logger.LogDebug("Timed subtitle repair{DryRun}: {Count} subtitles not where the list says; {Repaired} {Verb}.",
             config.DryRun ? " (dry run)" : string.Empty, items.Count, items.Count(i => i.Status == RepairStatus.Repaired), config.DryRun ? "would be repaired" : "repaired");
         return items;
     }
+
+    private OrphanCleanup Cleanup(JimakuConfiguration config) => new(_time.GetUtcNow(), OrphanGrace, config.CleanUpOrphans);
 
     /// <summary>Brings the timed repair forward to a minute from now (Shoko detected a new file).</summary>
     internal void Nudge()
