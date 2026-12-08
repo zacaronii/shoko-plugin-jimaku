@@ -110,6 +110,7 @@ public class SettingsPageController : ControllerBase
               <div>
                 <label class="check"><input type="checkbox" id="skipEmbedded"> Skip files that already have a Japanese text track inside</label>
                 <label class="check"><input type="checkbox" id="useArchives"> Use ZIP archives when there is no single file</label>
+                <label class="check"><input type="checkbox" id="cleanupOrphans"> Clean up orphaned subtitles after a day (e.g. ones left by a deleted duplicate)</label>
               </div>
             </div>
             <label class="field"><span>Formats, best first</span><input id="formats" type="text" autocomplete="off"></label>
@@ -180,7 +181,7 @@ public class SettingsPageController : ControllerBase
           function fillSettings(s) {
             settings = s;
             $("enabled").checked = !!g(s, "Enabled"); $("dryRun").checked = !!g(s, "DryRun");
-            $("skipEmbedded").checked = !!g(s, "SkipIfEmbeddedJapanese"); $("useArchives").checked = !!g(s, "UseArchives");
+            $("skipEmbedded").checked = !!g(s, "SkipIfEmbeddedJapanese"); $("useArchives").checked = !!g(s, "UseArchives"); $("cleanupOrphans").checked = !!g(s, "CleanUpOrphans");
             $("formats").value = g(s, "PreferredFormats") || "";
             $("excluded").value = (g(s, "ExcludedSeries") || []).join(", ");
             $("alwaysFetch").value = (g(s, "AlwaysFetchSeries") || []).join(", ");
@@ -207,7 +208,7 @@ public class SettingsPageController : ControllerBase
           $("settings").addEventListener("submit", function (ev) {
             ev.preventDefault(); fail("");
             req("PUT", "", { Enabled: $("enabled").checked, DryRun: $("dryRun").checked, ApiKey: $("apiKey").value,
-              SkipIfEmbeddedJapanese: $("skipEmbedded").checked, UseArchives: $("useArchives").checked, PreferredFormats: $("formats").value,
+              SkipIfEmbeddedJapanese: $("skipEmbedded").checked, UseArchives: $("useArchives").checked, CleanUpOrphans: $("cleanupOrphans").checked, PreferredFormats: $("formats").value,
               ExcludedSeries: ids($("excluded").value), AlwaysFetchSeries: ids($("alwaysFetch").value), LanguageTag: $("languageTag").value, SettleSeconds: num("settleSeconds"),
               RequestsPerMinute: num("requestsPerMinute"), MappingsUrl: $("mappingsUrl").value, MappingsRefreshHours: num("mappingsRefreshHours"),
               UseShokoLinks: $("useShokoLinks").checked })
@@ -229,19 +230,19 @@ public class SettingsPageController : ControllerBase
           });
 
           // Subtitle names.
-          var repairLabels = { "repaired": "renamed", "fine": "fine", "orphaned": "orphaned", "conflict": "conflict", "missing": "missing" };
+          var repairLabels = { "repaired": "renamed", "cleaned": "cleaned up", "fine": "fine", "orphaned": "orphaned", "conflict": "conflict", "missing": "missing" };
           function renderRepair(r) {
             var list = $("repairList"); list.textContent = "";
             if (!r) { $("repairSummary").textContent = ""; return; }
             var counts = g(r, "Counts") || {}, dry = !!g(r, "DryRun"), parts = [];
-            ["repaired", "conflict", "orphaned", "missing", "fine"].forEach(function (k) {
+            ["repaired", "cleaned", "conflict", "orphaned", "missing", "fine"].forEach(function (k) {
               var n = g(counts, k) || counts[k] || 0;
               if (n) parts.push(n + " " + (k === "repaired" && dry ? "to rename" : repairLabels[k]));
             });
             $("repairSummary").textContent = (dry ? "Check (dry run), " : "Repair, ") + when(g(r, "At")) + ": " + (parts.join(" · ") || "no subtitles written yet") + ".";
             (g(r, "Items") || []).filter(function (i) { return g(i, "Status") !== "fine"; }).forEach(function (i) {
               var tr = el("tr"), st = g(i, "Status");
-              tr.appendChild(el("td", st === "repaired" && dry ? "to rename" : repairLabels[st] || st, "st " + (st === "conflict" || st === "orphaned" ? "warn" : st === "repaired" ? "ok" : "muted")));
+              tr.appendChild(el("td", st === "repaired" && dry ? "to rename" : st === "cleaned" && dry ? "to clean up" : repairLabels[st] || st, "st " + (st === "conflict" || st === "orphaned" ? "warn" : st === "repaired" ? "ok" : "muted")));
               tr.appendChild(el("td", (g(i, "Title") || "video " + g(i, "VideoID")) + (g(i, "Episode") ? " " + g(i, "Episode") : ""), "ep"));
               tr.appendChild(el("td", g(i, "Path") + (g(i, "Target") ? " → " + g(i, "Target") : "") + " (" + g(i, "Reason") + ")", "file"));
               list.appendChild(tr);

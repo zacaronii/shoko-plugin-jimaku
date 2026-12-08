@@ -197,8 +197,32 @@ video again on its next scan (by its hash), and the plugin can then follow:
   hash, or else to the video Shoko knows beside the subtitle. A subtitle
   renamed by hand is found by its content in the folders it is likely in.
 
-It never deletes a file, never overwrites one, and only renames files the
-plugin wrote.
+It never overwrites a file, and only renames or deletes files the plugin
+wrote.
+
+### Removed duplicates and orphaned subtitles
+
+When a file is removed (a duplicate deleted, say), a subtitle the plugin
+wrote next to it no longer has a video. Instead of leaving it to be cleaned
+up by hand:
+
+- As soon as Shoko reports the file removed, the episode's other copies are
+  checked like a new file: a copy that has no Japanese subtitle (its own
+  sidecar or an embedded track) gets one picked for its own release. The
+  old subtitle is not moved over, since another release is often timed
+  differently.
+- The orphaned subtitle is deleted once it has been orphaned for a day
+  (seen on more than one hourly check), and its entry forgotten, but only
+  when Shoko no longer has its video under any ID or hash (a re-import is
+  re-linked instead), or the video's other files all have their own
+  subtitle; when it is still exactly as written (a file changed since is
+  kept and listed); and when its folder can be reached (a drive that is
+  offline is left alone, and the day starts over once it is back). A
+  video Shoko still has but cannot reach a file of is never cleaned up.
+- It follows **Dry run** (the repair lists it as **to clean up**) and the
+  **Clean up orphaned subtitles** setting (on by default; off: orphans are
+  only listed, as before). Cleaned-up subtitles show as **cleaned up** in
+  the repair results and in the log.
 
 ### Undo
 
@@ -283,6 +307,7 @@ page (in the Web UI's plugin pages, for admins):
 | Preferred formats | `ass,srt` | Best first. Only ass, ssa and srt are understood. |
 | Skip files with an embedded Japanese track | on | Text tracks only. |
 | Use ZIP archives | on | |
+| Clean up orphaned subtitles | on | A subtitle the plugin wrote whose video is gone is deleted after a day, if unchanged and its folder is reachable. |
 | Never fetch for these series | empty | AniDB anime IDs; skipped with the reason "excluded". Set from the report's rows or as a list. |
 | Always fetch, even with an embedded Japanese track | empty | AniDB anime IDs whose embedded Japanese tracks are ignored. Set with the report's **Fetch anyway** or as a list. The never-fetch list wins. |
 | Language tag | `ja` | `video.ja.ass`. Jellyfin reads `ja`, `jpn` or `jp` as Japanese. |
@@ -347,6 +372,11 @@ every file is written to a temporary folder.
 
 ## Changes
 
+- **0.5.0**: removed duplicates no longer leave orphaned subtitles: when a
+  file is removed, the episode's other copies are checked for a subtitle
+  of their own, and an orphan the plugin wrote is deleted after a day,
+  only while still exactly as written and with its folder reachable
+  (**Clean up orphaned subtitles**, on by default; follows Dry run).
 - **0.4.1**: the repair also runs a minute after Shoko detects a file and
   hourly (renames Shoko recognises by name and size raise no hash or move
   event); entries keep the video's ED2K hash and size and are re-linked

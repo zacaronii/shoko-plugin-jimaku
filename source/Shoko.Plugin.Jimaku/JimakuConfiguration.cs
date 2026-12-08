@@ -61,6 +61,13 @@ public class JimakuConfiguration : IPluginConfiguration
     public bool UseArchives { get; set; } = true;
 
     /// <summary>
+    /// Whether orphaned subtitles the plugin wrote are deleted once they have been orphaned for a day.
+    /// </summary>
+    [Display(Name = "Clean up orphaned subtitles", Description = "A subtitle the plugin wrote whose video Shoko no longer has (a deleted duplicate, say), or whose video's other files all have their own, is deleted once it has been orphaned for a day: only if it is still exactly as written and its folder can be reached. Follows Dry run. The video's other copies of the episode are checked for a subtitle as soon as Shoko reports the file removed.")]
+    [DefaultValue(true)]
+    public bool CleanUpOrphans { get; set; } = true;
+
+    /// <summary>
     /// AniDB anime IDs never to fetch for.
     /// </summary>
     [Display(Name = "Never fetch for these series", Description = "AniDB anime IDs. Their videos are skipped with the reason \"excluded\". Easiest to change from the plugin's page.")]
