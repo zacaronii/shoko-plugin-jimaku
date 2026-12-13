@@ -142,6 +142,46 @@ public class QueueTests
     }
 
     [Fact]
+    public async Task AVideoThatMetARefusedKey_IsTriedAgainLater()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Ready(2, "Test Show - 02.mkv", 2);
+        s.H.Jimaku.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+        s.Queue.Enqueue(1);
+        s.Queue.Enqueue(2);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+        Assert.Equal(["Test Show - 01.mkv", "Test Show - 02.mkv"], s.H.Library.Files());
+
+        s.H.Time.Advance(SubtitleService.RefusedKeyRest);
+        await s.Run();
+        Assert.Equal(["Test Show - 01.ja.ass", "Test Show - 01.mkv", "Test Show - 02.ja.ass", "Test Show - 02.mkv"], s.H.Library.Files());
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task ABadKey_DoesNotKeepVideosOrAScanWaitingForEver()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Ready(2, "Test Show - 02.mkv", 2);
+        s.H.Config.ApiKey = "wrong";
+        s.Queue.StartBackfill();
+        await s.Run();
+        Assert.Equal((false, 0), s.Queue.ScanProgress);
+
+        s.Queue.Enqueue(1);
+        for (var i = 0; i < SubtitleQueue.MaxFailedAttempts; i++)
+        {
+            s.H.Time.Advance(SubtitleService.RefusedKeyRest);
+            await s.Run();
+        }
+
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
     public async Task Backfill_RunsEveryVideo_DryRunFirst_AndCanBeStopped()
     {
         using var s = new Setup();

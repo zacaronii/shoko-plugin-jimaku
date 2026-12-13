@@ -62,4 +62,15 @@ public class SidecarTests
         Assert.Equal(Subs.Ass(), File.ReadAllBytes(path));
         Assert.Equal(["Show - 01.ja.ass"], library.Files());
     }
+
+    [Fact]
+    public void ALongName_ThatFitsIn255Bytes_IsWritten()
+    {
+        using var library = new TempLibrary();
+        // 82 characters of three bytes each, and the ending: 253 bytes.
+        var path = Path.Combine(library.Root.FullName, new string('あ', 82) + ".ja.ass");
+
+        Assert.True(Sidecars.TryWriteNew(path, Subs.Ass()));
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(library.Root.FullName)));
+    }
 }

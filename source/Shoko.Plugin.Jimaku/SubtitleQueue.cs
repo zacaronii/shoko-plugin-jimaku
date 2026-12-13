@@ -430,7 +430,10 @@ public sealed class SubtitleQueue : BackgroundService
                 Retry(videoID, pending, TimeSpan.FromSeconds(Math.Max(300, config.SettleSeconds)));
                 _logger.LogDebug("Video {VideoID} waits: {Reason}.", videoID, result.Message);
                 return;
-            case Outcome.Failed when !result.Message.Contains("API key", StringComparison.Ordinal) && pending.Attempts + 1 < MaxFailedAttempts:
+            case Outcome.Failed or Outcome.Skipped when result.KeyRefused && !pending.Report && pending.Attempts + 1 < MaxFailedAttempts:
+                Retry(videoID, pending, SubtitleService.RefusedKeyRest);
+                return;
+            case Outcome.Failed when !result.KeyRefused && pending.Attempts + 1 < MaxFailedAttempts:
                 Retry(videoID, pending, FailedRetryDelay);
                 return;
             case Outcome.NotFound:

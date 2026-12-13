@@ -235,7 +235,8 @@ public sealed class JimakuClient : IJimakuClient
                     return await ReadLimited(response, maxBytes, StallLimit, cancellationToken).ConfigureAwait(false);
 
                 var status = (int)response.StatusCode;
-                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                // A 403 can come from what stands before Jimaku, or be about one file: only a 401 to the key is about the key.
+                if (authorize && response.StatusCode is HttpStatusCode.Unauthorized)
                     throw new JimakuException($"Jimaku refused the API key (HTTP {status}).", isAuthFailure: true);
                 if (response.StatusCode is HttpStatusCode.NotFound)
                     throw new JimakuException($"Jimaku has nothing at {uri.AbsolutePath} (HTTP 404).");

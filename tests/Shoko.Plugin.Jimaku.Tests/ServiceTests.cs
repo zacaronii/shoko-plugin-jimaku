@@ -381,6 +381,57 @@ public class ServiceTests
     }
 
     [Fact]
+    public async Task ARefusedKey_IsTriedAgainAfterAnHour()
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));
+        var video = h.Library.Video("Test Show - 01.mkv");
+        h.Jimaku.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.Unauthorized)); // One odd answer to a good key.
+
+        Assert.Equal(Outcome.Failed, (await h.Run(Harness.Job(video))).Outcome);
+        Assert.Equal(Outcome.Skipped, (await h.Run(Harness.Job(video))).Outcome);
+        Assert.Single(h.Jimaku.Requests);
+
+        h.Time.Advance(SubtitleService.RefusedKeyRest);
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(video))).Outcome);
+    }
+
+    [Theory]
+    [InlineData(0)] // the search
+    [InlineData(2)] // the file itself
+    public async Task AForbiddenAnswer_FailsThatVideoOnly(int request)
+    {
+        using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass("1")), ("[G] Test Show - 02.ass", Subs.Ass("2")));
+        var one = h.Library.Video("Test Show - 01.mkv");
+        var two = h.Library.Video("Test Show - 02.mkv");
+        if (request is 2)
+        {
+            // The search and the file list are in the cache by then.
+            await h.Client.FindByAnilistAsync(100, TestContext.Current.CancellationToken);
+            await h.Client.GetFilesAsync(7, null, TestContext.Current.CancellationToken);
+        }
+
+        h.Jimaku.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.Forbidden));
+
+        var result = await h.Run(Harness.Job(one));
+        Assert.Equal((Outcome.Failed, false), (result.Outcome, result.KeyRefused));
+        Assert.Contains("403", result.Message);
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(two, episode: 2))).Outcome);
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(one))).Outcome);
+    }
+
+    [Fact]
+    public async Task SecondCour_OfWhichShokoLinksOnlyTheFirst_UsesTheMapping()
+    {
+        using var h = new Harness();
+        h.Map[20] = [new MappingTarget(100, 1, 12, 1), new MappingTarget(200, 13, null, 1)];
+        h.Jimaku.Add(new FakeJimaku.Entry(8, 200, "Test Show Part 2"), ("Test Show Part 2 - 02.ass", Subs.Ass("p2e2")));
+        var video = h.Library.Video("Test Show - 14.mkv");
+
+        Assert.Equal(Outcome.Written, (await h.Run(Harness.Job(video, anidb: 20, episode: 14, linked: [100]))).Outcome);
+        Assert.Equal(Subs.Ass("p2e2"), File.ReadAllBytes(Sidecars.TargetPath(video, "ja", "ass")));
+    }
+
+    [Fact]
     public async Task ServerErrors_AreRetried_ThenReportedWithoutThrowing()
     {
         using var h = WithShow(("[G] Test Show - 01.ass", Subs.Ass()));

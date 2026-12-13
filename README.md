@@ -79,7 +79,8 @@ renamer has moved it first), then:
    Only regular episodes are handled. Specials, credits, trailers and files
    that hold several episodes are skipped.
 2. **Finds the AniList entry and episode.** It uses Shoko's own AniList
-   link when the AniList metadata plugin has made one, else the
+   link when the AniList metadata plugin has made one and it covers the
+   episode, else the
    [anibridge-mappings](https://github.com/anibridge/anibridge-mappings)
    file. That file maps AniDB episode ranges to AniList entries, including
    split seasons (AniDB episode 14 may be AniList episode 2 of a second
@@ -351,8 +352,11 @@ AniDB) is tried again every 10 minutes, six times.
 
 - Searches and file lists are cached (6 hours and 1 hour), so a scan asks
   once per series.
-- A refused API key is logged once; nothing more is asked of Jimaku until
-  the key is changed.
+- When Jimaku refuses the API key, nothing more is asked of it for an hour,
+  or until the key is changed. New files met meanwhile are tried again an
+  hour later, three times in all; a scan lists them as skipped.
+- A download that sends nothing for a minute is given up, and tried again
+  like any other network error.
 - Other failures are logged and the video is tried again after 30 minutes,
   three times in all.
 - Nothing is ever thrown back into Shoko.
