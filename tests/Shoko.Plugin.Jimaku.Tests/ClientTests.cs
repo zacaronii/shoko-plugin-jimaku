@@ -85,6 +85,24 @@ public class ClientTests
         Assert.Equal([TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3)], waits);
     }
 
+    [Fact(Timeout = 20_000)]
+    public async Task AStalledDownload_EndsByItself_AndIsTriedAgain()
+    {
+        using var h = new Harness();
+        h.Jimaku.Add(new FakeJimaku.Entry(7, 100, "Test Show"), ("Test Show - 01.ass", Subs.Ass()));
+        var client = new JimakuClient(() => new HttpClient(h.Jimaku, disposeHandler: false), () => FakeJimaku.Key, new RequestGate(() => 25, h.Time, (_, _) => Task.CompletedTask), h.Time, (_, _) => Task.CompletedTask) { StallLimit = TimeSpan.FromMilliseconds(50) };
+        var files = await client.GetFilesAsync(7, null, Token);
+
+        // Once: the retry gets it.
+        h.Jimaku.Interjections.Enqueue(() => StalledBody.Response(Subs.Ass()[..10]));
+        Assert.Equal(Subs.Ass(), await client.DownloadAsync(files[0], 1 << 20, Token));
+
+        // Every time: an error, not a wait without end.
+        for (var i = 0; i < JimakuClient.MaxAttempts; i++)
+            h.Jimaku.Interjections.Enqueue(() => StalledBody.Response(Subs.Ass()[..10]));
+        Assert.Contains("stalled", (await Assert.ThrowsAsync<IOException>(() => client.DownloadAsync(files[0], 1 << 20, Token))).Message);
+    }
+
     [Fact]
     public async Task Download_OutsideJimaku_IsRefused()
     {

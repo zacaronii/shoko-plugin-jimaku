@@ -134,6 +134,9 @@ public sealed class JimakuClient : IJimakuClient
 
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
+    /// <summary>How long a response may send nothing before it is given up; tests lower it.</summary>
+    internal TimeSpan StallLimit { get; init; } = StallGuard.Limit;
+
     private readonly ConcurrentDictionary<int, (DateTimeOffset At, JimakuEntry? Entry)> _entries = new();
 
     private readonly ConcurrentDictionary<(long, int?), (DateTimeOffset At, IReadOnlyList<JimakuFile> Files)> _files = new();
@@ -229,7 +232,7 @@ public sealed class JimakuClient : IJimakuClient
                     _gate.PauseFor(reset);
 
                 if (response.IsSuccessStatusCode)
-                    return await ReadLimited(response, maxBytes, cancellationToken).ConfigureAwait(false);
+                    return await ReadLimited(response, maxBytes, StallLimit, cancellationToken).ConfigureAwait(false);
 
                 var status = (int)response.StatusCode;
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
@@ -283,7 +286,7 @@ public sealed class JimakuClient : IJimakuClient
             ? TimeSpan.FromSeconds(Math.Min(seconds + 0.25, MaxWait.TotalSeconds))
             : null;
 
-    private static async Task<byte[]> ReadLimited(HttpResponseMessage response, long maxBytes, CancellationToken cancellationToken)
+    private static async Task<byte[]> ReadLimited(HttpResponseMessage response, long maxBytes, TimeSpan stallLimit, CancellationToken cancellationToken)
     {
         if (response.Content.Headers.ContentLength is { } length && length > maxBytes)
             throw new JimakuException($"The response is {length} bytes, more than the {maxBytes} allowed.");
@@ -292,7 +295,7 @@ public sealed class JimakuClient : IJimakuClient
         using var buffer = new MemoryStream();
         var chunk = new byte[81920];
         int read;
-        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        while ((read = await StallGuard.ReadAsync(stream, chunk, stallLimit, cancellationToken).ConfigureAwait(false)) > 0)
         {
             if (buffer.Length + read > maxBytes)
                 throw new JimakuException($"The response is more than the {maxBytes} bytes allowed.");
