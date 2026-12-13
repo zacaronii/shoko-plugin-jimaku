@@ -203,6 +203,7 @@ public sealed class SubtitleQueue : BackgroundService
 
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
         SaveWaiting();
+        _report.Flush();
     }
 
     /// <summary>

@@ -116,6 +116,12 @@ public sealed class JimakuClient : IJimakuClient
 
     internal const int MaxAttempts = 4;
 
+    /// <summary>HTTP 403 answers in a row after which nothing is asked for a while.</summary>
+    internal const int MaxForbidden = 3;
+
+    /// <summary>How long nothing is asked then: over before the queue's next try (<see cref="SubtitleQueue.FailedRetryDelay"/>).</summary>
+    internal static readonly TimeSpan ForbiddenRest = TimeSpan.FromMinutes(25);
+
     private static readonly TimeSpan EntryCacheTime = TimeSpan.FromHours(6);
 
     private static readonly TimeSpan FilesCacheTime = TimeSpan.FromHours(1);
@@ -136,6 +142,11 @@ public sealed class JimakuClient : IJimakuClient
 
     /// <summary>How long a response may send nothing before it is given up; tests lower it.</summary>
     internal TimeSpan StallLimit { get; init; } = StallGuard.Limit;
+
+    // Counted apart: files can be refused while the API answers, and the other way round.
+    private readonly Forbidden _apiForbidden = new();
+
+    private readonly Forbidden _downloadForbidden = new();
 
     private readonly ConcurrentDictionary<int, (DateTimeOffset At, JimakuEntry? Entry)> _entries = new();
 
@@ -215,6 +226,10 @@ public sealed class JimakuClient : IJimakuClient
         if (authorize && string.IsNullOrEmpty(key))
             throw new JimakuException("No Jimaku API key is set.", isAuthFailure: true);
 
+        var forbidden = authorize ? _apiForbidden : _downloadForbidden;
+        if (_time.GetUtcNow() < forbidden.RestUntil)
+            throw new JimakuException($"Jimaku refused the last {MaxForbidden} requests (HTTP 403); nothing is asked until {forbidden.RestUntil.ToLocalTime():HH:mm}.");
+
         for (var attempt = 1; ; attempt++)
         {
             await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -230,6 +245,17 @@ public sealed class JimakuClient : IJimakuClient
                 // Hold back before the window runs out, as the headers say.
                 if (Header(response, "x-ratelimit-remaining") is { } remaining && remaining <= 0 && ResetAfter(response) is { } reset)
                     _gate.PauseFor(reset);
+
+                if (response.StatusCode is not HttpStatusCode.Forbidden)
+                {
+                    forbidden.InARow = 0;
+                }
+                else if (++forbidden.InARow >= MaxForbidden)
+                {
+                    // Whatever stands before Jimaku keeps this server out: a library scan must not go on knocking.
+                    forbidden.InARow = 0;
+                    forbidden.RestUntil = _time.GetUtcNow() + ForbiddenRest;
+                }
 
                 if (response.IsSuccessStatusCode)
                     return await ReadLimited(response, maxBytes, StallLimit, cancellationToken).ConfigureAwait(false);
@@ -267,6 +293,14 @@ public sealed class JimakuClient : IJimakuClient
                 response?.Dispose();
             }
         }
+    }
+
+    /// <summary>The HTTP 403 answers of late.</summary>
+    private sealed class Forbidden
+    {
+        public int InARow { get; set; }
+
+        public DateTimeOffset RestUntil { get; set; }
     }
 
     private static bool IsTransient(Exception ex)

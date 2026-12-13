@@ -360,6 +360,9 @@ AniDB) is tried again every 10 minutes, six times.
 - When Jimaku refuses the API key, nothing more is asked of it for an hour,
   or until the key is changed. New files met meanwhile are tried again an
   hour later, three times in all; a scan lists them as skipped.
+- After three HTTP 403 answers in a row (something before Jimaku keeps the
+  server out), nothing is asked for 25 minutes, so a library scan does not
+  go on asking for every episode. Searches and downloads are counted apart.
 - A download that sends nothing for a minute is given up, and tried again
   like any other network error.
 - Other failures are logged and the video is tried again after 30 minutes,
