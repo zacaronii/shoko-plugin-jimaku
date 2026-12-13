@@ -271,7 +271,7 @@ plugin logs a failure for each file and writes nothing.
 
    The page's **Report** shows the same counts and, per series, what
    happened to each episode. **Stop scan** drops what the scan still has
-   queued.
+   queued. A scan that Shoko's restart interrupts goes on afterwards.
 5. When the dry-run lines look right, turn **Dry run** off, save, and press
    **Scan whole library** again.
 
@@ -359,6 +359,9 @@ AniDB) is tried again every 10 minutes, six times.
   like any other network error.
 - Other failures are logged and the video is tried again after 30 minutes,
   three times in all.
+- The videos still waiting, for a retry or in a scan, are kept in
+  `waiting-videos.json` in the plugin's database folder, and go on after a
+  restart of Shoko.
 - Nothing is ever thrown back into Shoko.
 
 ## Building

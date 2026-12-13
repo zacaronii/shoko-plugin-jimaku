@@ -101,6 +101,11 @@ public partial class Plugin : IPlugin<JimakuConfiguration>, IPluginServiceRegist
         });
         serviceCollection.AddSingleton<ILibraryLookup, ShokoLibraryLookup>();
         serviceCollection.AddSingleton<ReportService>();
+        serviceCollection.AddSingleton(provider =>
+        {
+            var paths = provider.GetRequiredService<PluginPaths<Plugin>>();
+            return new WaitingStore(paths.GetDatabaseFile("waiting-videos.json"), provider.GetRequiredService<ILogger<WaitingStore>>());
+        });
         serviceCollection.AddSingleton<SubtitleQueue>();
         serviceCollection.AddHostedService(provider => provider.GetRequiredService<SubtitleQueue>());
         serviceCollection.AddSingleton<SubtitleRepair>();
