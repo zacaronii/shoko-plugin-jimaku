@@ -706,6 +706,7 @@ public sealed class SidecarRecords
         }
     }
 
+    // Throws an IOException when the list is there but cannot be read now.
     private List<SidecarRecord> Load()
     {
         if (_records is not null)
@@ -720,16 +721,15 @@ public sealed class SidecarRecords
                 return _records;
             }
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
-            _logger.LogError(ex, "Unable to read the list of written subtitles at {File}; starting a new one beside it.", _file);
-            try
-            {
-                File.Copy(_file, _file + ".broken-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"), overwrite: false);
-            }
-            catch (Exception copyEx) when (copyEx is IOException or UnauthorizedAccessException)
-            {
-            }
+            // The next use tries again: an empty list here would replace the real one on the next save.
+            throw new IOException($"Unable to read the list of written subtitles at {_file}: {ex.Message}", ex);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex, "The list of written subtitles at {File} is damaged; starting a new one, with the damaged one kept beside it.", _file);
+            File.Copy(_file, _file + ".broken-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"), overwrite: false);
         }
 
         _records = [];

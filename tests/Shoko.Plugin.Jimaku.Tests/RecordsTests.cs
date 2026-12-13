@@ -101,6 +101,36 @@ public class RecordsTests
     }
 
     [Fact]
+    public void AListThatCannotBeReadForAMoment_IsNotReplacedByAnEmptyOne()
+    {
+        using var library = new TempLibrary();
+        Written(library, library.Video("Show/Show - 01.mkv"));
+        var file = Path.Combine(library.Root.FullName, ".plugin", "written.json");
+        var records = new SidecarRecords(file, NullLogger.Instance);
+
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => records.Add(new SidecarRecord { VideoID = 2, VideoPath = "v2", Path = "s2" }));
+
+        records.Add(new SidecarRecord { VideoID = 2, VideoPath = "v2", Path = "s2" });
+        Assert.Equal([1, 2], new SidecarRecords(file, NullLogger.Instance).All.Select(r => r.VideoID));
+    }
+
+    [Fact]
+    public void ADamagedList_IsKeptAside()
+    {
+        using var library = new TempLibrary();
+        Written(library, library.Video("Show/Show - 01.mkv"));
+        var file = Path.Combine(library.Root.FullName, ".plugin", "written.json");
+        File.WriteAllText(file, "[ { \"VideoID\": 1, ");
+
+        var records = new SidecarRecords(file, NullLogger.Instance);
+        Assert.Empty(records.All);
+        records.Add(new SidecarRecord { VideoID = 2, VideoPath = "v2", Path = "s2" });
+
+        Assert.Equal("[ { \"VideoID\": 1, ", File.ReadAllText(Assert.Single(Directory.GetFiles(Path.GetDirectoryName(file)!, "*.broken-*"))));
+    }
+
+    [Fact]
     public void UndoAll_DeletesUnchanged_KeepsChanged_CountsMissing()
     {
         using var library = new TempLibrary();
