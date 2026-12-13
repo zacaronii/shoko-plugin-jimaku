@@ -176,9 +176,12 @@ video again on its next scan (by its hash), and the plugin can then follow:
   /api/plugin/jimaku/settings/repair?dryRun=true|false` (admins; dry run
   unless told otherwise).
 - For a subtitle whose video is no longer at the recorded path, the video's
-  current file is asked of Shoko by the video's ID, and the subtitle is
-  renamed to the video's new name in the video's folder, keeping its
-  ending (`New Name.ja.ass`).
+  current file is asked of Shoko, and the subtitle is renamed to the video's
+  new name in the video's folder, keeping its ending (`New Name.ja.ass`).
+  The video is known by its ED2K hash and size, not by Shoko's ID alone:
+  Shoko gives the IDs out anew when its database is recreated. When Shoko
+  does not know the video the subtitle was written for, the subtitle and its
+  entry are left as they are.
 - The result lists each subtitle as **renamed**, **fine**, **orphaned**
   (Shoko no longer has the video, or cannot tell which of its files it
   belongs to: the subtitle stays where it is, listed with its series and
@@ -192,9 +195,11 @@ video again on its next scan (by its hash), and the plugin can then follow:
   new file, and every hour, for the subtitles whose video or subtitle is
   not where the list says (it only checks that those files exist).
 - Each subtitle's entry keeps its video's ED2K hash and size (filled in
-  for older entries while the video still has its ID). When Shoko loses a
-  video and imports it again under a new ID, the entry is re-linked by
-  hash, or else to the video Shoko knows beside the subtitle. A subtitle
+  for entries written before 0.4.1 while the video is still at its path).
+  When Shoko imports a video again under a new ID, the entry is re-linked by
+  hash; an entry without one, by its path or to the video Shoko knows beside
+  the subtitle. A video without a hash in its entry that was renamed before
+  the hash could be filled in is not followed. A subtitle
   renamed by hand is found by its content in the folders it is likely in.
 
 It never overwrites a file, and only renames or deletes files the plugin
@@ -215,7 +220,7 @@ up by hand:
   (seen on more than one hourly check), and its entry forgotten, but only
   when Shoko no longer has its video under any ID or hash (a re-import is
   re-linked instead), or the video's other files all have their own
-  subtitle; when it is still exactly as written (a file changed since is
+  subtitle; when its video file is no longer on disk; when it is still exactly as written (a file changed since is
   kept and listed); and when its folder can be reached (a drive that is
   offline is left alone, and the day starts over once it is back). A
   video Shoko still has but cannot reach a file of is never cleaned up.

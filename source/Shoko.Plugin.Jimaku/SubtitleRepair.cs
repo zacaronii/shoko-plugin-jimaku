@@ -99,7 +99,7 @@ public sealed class ShokoVideoFinder(IVideoService videos) : IVideoFinder
     /// <inheritdoc/>
     public FoundVideo? ByPath(string path) => Of(videos.GetVideoFileByAbsolutePath(path)?.Video);
 
-    private static FoundVideo? Of(Shoko.Abstractions.Video.IVideo? video)
+    internal static FoundVideo? Of(Shoko.Abstractions.Video.IVideo? video)
         => video is null
             ? null
             : new(video.LocalID, video.ED2K, video.Size, [.. video.Files.Where(f => f.IsAvailable && !string.IsNullOrEmpty(f.Path) && File.Exists(f.Path)).Select(f => f.Path)]);
@@ -109,8 +109,8 @@ public sealed class ShokoVideoFinder(IVideoService videos) : IVideoFinder
 /// Renames the subtitles the plugin wrote when their video was renamed or
 /// moved outside Shoko (by another tool) and Shoko found it again on a scan.
 /// For each written subtitle whose video is no longer at the recorded path,
-/// the video's current file is asked of Shoko by the video's ID, and the
-/// subtitle is renamed to the video's new name, keeping its <c>.ja.ass</c>
+/// the video's current file is asked of Shoko by the video's ID (when that is
+/// still the video with the recorded hash) or its hash, and the subtitle is renamed to the video's new name, keeping its <c>.ja.ass</c>
 /// ending. Only files in the list of written subtitles are touched, nothing
 /// is overwritten, and a dry run only lists what it would do. An orphan
 /// (Shoko no longer has its video, or the video's files all have their own
@@ -205,13 +205,15 @@ public sealed class SubtitleRepair : BackgroundService
     /// <summary>
     /// The timed repair: only the records whose video or subtitle is not
     /// where the list says (found by checking the files exist), following
-    /// the dry-run setting; nothing while the plugin is off.
+    /// the dry-run setting; nothing while the plugin is off. First fills in
+    /// the hashes that records of older versions lack.
     /// </summary>
     internal IReadOnlyList<RepairItem> RepairStale()
     {
         var config = _config();
         if (!config.Enabled)
             return [];
+        _records.FillHashes(_finder);
         var stale = _records.Stale().ToHashSet();
         if (stale.Count is 0)
             return [];
@@ -301,8 +303,15 @@ public sealed class SubtitleRepair : BackgroundService
 
     private void OnFileDetected(object? sender, VideoFileDetectedEventArgs e)
     {
-        if (_records.All.Count > 0)
-            Nudge();
+        try
+        {
+            if (_records.All.Count > 0)
+                Nudge();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to plan a subtitle repair after a new file.");
+        }
     }
 
     // A file found again after a rename is hashed and joins its video; the
@@ -311,9 +320,10 @@ public sealed class SubtitleRepair : BackgroundService
     {
         try
         {
-            if (_records.All.Any(r => r.VideoID == e.Video.LocalID))
+            var own = _records.All.Where(r => r.VideoID == e.Video.LocalID).ToList();
+            if (own.Count > 0)
                 RepairVideo(e.Video.LocalID);
-            else
+            if (ShokoVideoFinder.Of(e.Video) is not { } video || !own.Any(r => r.IsFor(video)))
                 Nudge(); // Perhaps a video Shoko imported again under a new ID.
         }
         catch (Exception ex)

@@ -78,6 +78,29 @@ public class RecordsTests
     }
 
     [Fact]
+    public void AListOfAnOlderVersion_Loads_AndIsOnlyCompletedWithWhatIsKnown()
+    {
+        using var library = new TempLibrary();
+        var file = Path.Combine(library.Root.FullName, ".plugin", "written.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        // As 0.1.0 wrote it (no series, no hash), then as 0.5.0 does.
+        File.WriteAllText(file, """
+            [
+              { "VideoID": 1, "VideoPath": "/a/A - 01.mkv", "Path": "/a/A - 01.ja.ass", "Sha256": "aa", "JimakuEntryID": 5, "JimakuFileName": "x.ass", "ArchiveEntry": null, "WrittenAt": "2026-11-01T10:00:00+00:00" },
+              { "VideoID": 2, "VideoPath": "/a/A - 02.mkv", "Path": "/a/A - 02.ja.ass", "Sha256": "bb", "JimakuEntryID": 5, "JimakuFileName": "y.zip", "ArchiveEntry": "y.ass", "WrittenAt": "2026-12-01T10:00:00+00:00", "AnidbAnimeID": 10, "SeriesTitle": "A", "EpisodeNumber": 2, "Ed2k": "ABC", "FileSize": 42, "OrphanedSince": null }
+            ]
+            """);
+
+        var all = new SidecarRecords(file, NullLogger.Instance).All;
+
+        Assert.Equal([(1, false), (2, true)], all.Select(r => (r.VideoID, r.HasHash)));
+        Assert.True(all[0].IsFor(new FoundVideo(9, "any", 1, ["/a/A - 01.mkv"])));
+        Assert.False(all[0].IsFor(new FoundVideo(1, "any", 1, ["/b/B - 01.mkv"])));
+        Assert.True(all[1].IsFor(new FoundVideo(9, "abc", 42, [])));
+        Assert.False(all[1].IsFor(new FoundVideo(2, "abc", 43, ["/a/A - 02.mkv"])));
+    }
+
+    [Fact]
     public void UndoAll_DeletesUnchanged_KeepsChanged_CountsMissing()
     {
         using var library = new TempLibrary();

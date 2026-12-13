@@ -276,7 +276,12 @@ public sealed class ReportStore
 /// <param name="AnidbAnimeID">The AniDB anime.</param>
 /// <param name="Title">The series title.</param>
 /// <param name="Episode">The episode as the report shows it.</param>
-public sealed record VideoSeries(int AnidbAnimeID, string Title, string Episode);
+/// <param name="Video">The video, to check it is the one a subtitle was written for; when null, its ID is trusted.</param>
+public sealed record VideoSeries(int AnidbAnimeID, string Title, string Episode, FoundVideo? Video = null)
+{
+    /// <summary>Whether it is the series of the video a subtitle was written for, not of another that has its ID now.</summary>
+    public bool IsFor(SidecarRecord record) => Video is null || record.IsFor(Video);
+}
 
 /// <summary>
 /// What the report and the per-series buttons need from Shoko's library.
@@ -418,7 +423,7 @@ public static class SeriesReport
             var any = own[0];
             var (anidb, title, label) = any.AnidbAnimeID > 0
                 ? (any.AnidbAnimeID, any.SeriesTitle, any.EpisodeNumber > 0 ? any.EpisodeNumber.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty)
-                : lookup?.SeriesOfVideo(videoID) is { } found ? (found.AnidbAnimeID, found.Title, found.Episode) : (0, null, string.Empty);
+                : lookup?.SeriesOfVideo(videoID) is { } found && found.IsFor(any) ? (found.AnidbAnimeID, found.Title, found.Episode) : (0, null, string.Empty);
             var row = Row(anidb, title ?? lookup?.SeriesTitle(anidb));
             row.PluginFiles += own.Count(r => System.IO.File.Exists(r.Path));
             if (seen.Contains(videoID))

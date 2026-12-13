@@ -230,7 +230,7 @@ public sealed class ShokoLibraryLookup(Shoko.Abstractions.Video.Services.IVideoS
         if (videos.GetVideoByID(videoID) is not { } video)
             return null;
         var described = ShokoAdapter.Describe(video);
-        return described.AnidbAnimeID > 0 ? new(described.AnidbAnimeID, described.Title ?? $"AniDB {described.AnidbAnimeID}", described.Episode ?? string.Empty) : null;
+        return described.AnidbAnimeID > 0 ? new(described.AnidbAnimeID, described.Title ?? $"AniDB {described.AnidbAnimeID}", described.Episode ?? string.Empty, ShokoVideoFinder.Of(video)) : null;
     }
 
     /// <inheritdoc/>

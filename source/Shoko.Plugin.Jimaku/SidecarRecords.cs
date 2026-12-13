@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 
 namespace Shoko.Plugin.Jimaku;
@@ -54,6 +55,20 @@ public sealed class SidecarRecord
 
     /// <summary>When a repair first found the subtitle orphaned in a way that can be cleaned up; null otherwise.</summary>
     public DateTimeOffset? OrphanedSince { get; set; }
+
+    /// <summary>Whether the video's hash and size are known.</summary>
+    [JsonIgnore]
+    public bool HasHash => !string.IsNullOrEmpty(Ed2k) && FileSize > 0;
+
+    /// <summary>
+    /// Whether a video is the one the subtitle was written for: the one with
+    /// its hash and size, or, in a record without them, the one with a file
+    /// at its path. Shoko's ID alone does not tell: Shoko gives the IDs out
+    /// anew when its database is recreated.
+    /// </summary>
+    public bool IsFor(FoundVideo video) => HasHash
+        ? string.Equals(video.Ed2k, Ed2k, StringComparison.OrdinalIgnoreCase) && video.Size == FileSize
+        : video.Paths.Contains(VideoPath, StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -203,10 +218,13 @@ public sealed class SidecarRecords
     /// Repairs the written subtitles chosen by <paramref name="which"/>: a
     /// subtitle whose video is no longer at the recorded path (renamed or
     /// moved outside Shoko) is renamed to the video's current name, keeping
-    /// what follows the old name (<c>.ja.ass</c>). A video Shoko lost and
-    /// imported again under a new ID is found by its ED2K hash and size, or
-    /// as the known video beside the subtitle, and the record is re-linked;
-    /// a subtitle that was renamed by hand is found by its SHA-256 in the
+    /// what follows the old name (<c>.ja.ass</c>). The video with the
+    /// record's ID is only taken when <see cref="SidecarRecord.IsFor"/> says
+    /// it is the same one. A video Shoko imported again under a new ID is
+    /// found by its ED2K hash and size (a record without them: by its path,
+    /// or as the known video beside the subtitle), and the record is
+    /// re-linked; when it is not found, the subtitle and the record are left
+    /// as they are. A subtitle that was renamed by hand is found by its SHA-256 in the
     /// folders it is likely in. Never overwrites, only touches files in this
     /// list, and deletes only orphans with <paramref name="cleanup"/>. With <paramref name="dryRun"/>, renames
     /// and re-links nothing; only a missing hash and size of a video that
@@ -242,6 +260,13 @@ public sealed class SidecarRecords
                 // An orphan: listed, and when it can safely go and has been orphaned long enough, cleaned up.
                 void Orphan(string reason, string subtitlePath, bool cleanable)
                 {
+                    if (cleanable && VideoStillThere(record, subtitlePath))
+                    {
+                        // Shoko may not have read the file yet (a new database), or no longer have its folder.
+                        items.Add(Item(RepairStatus.Orphaned, $"{reason}; its video file is still there, so it is not cleaned up"));
+                        return;
+                    }
+
                     if (!cleanable || cleanup is null)
                     {
                         items.Add(Item(RepairStatus.Orphaned, reason));
@@ -304,27 +329,41 @@ public sealed class SidecarRecords
                     }
                 }
 
-                // The video: by its ID, else by its hash and size.
-                var video = finder.ByID(record.VideoID);
-                if (video is null && !string.IsNullOrEmpty(record.Ed2k) && record.FileSize > 0 && finder.ByHash(record.Ed2k, record.FileSize) is { } byHash)
+                // The video: by its ID when that is still the same video, else by its hash and size, or without those by its path.
+                var numbered = finder.ByID(record.VideoID);
+                var video = numbered is not null && record.IsFor(numbered) ? numbered : null;
+                string? videoPath = null;
+                if (video is null && record.HasHash && finder.ByHash(record.Ed2k!, record.FileSize) is { } byHash)
                 {
                     video = byHash;
                     notes.Add($"Shoko knows the video as video {byHash.VideoID} now (found by its ED2K hash)");
                 }
+                else if (video is null && !record.HasHash && File.Exists(record.VideoPath) && finder.ByPath(record.VideoPath) is { } atPath)
+                {
+                    (video, videoPath) = (atPath, record.VideoPath);
+                    notes.Add($"Shoko knows the video at its path as video {atPath.VideoID}");
+                }
 
                 // The subtitle: where the list says, else a file with its content nearby.
                 var subtitle = record.Path;
-                if (!File.Exists(subtitle) && FindMovedSubtitle(record, all, video) is { } found)
+                if (!File.Exists(subtitle) && FindMovedSubtitle(record, all, video ?? (record.HasHash ? null : numbered)) is { } found)
                 {
                     subtitle = found;
                     notes.Add($"the subtitle was found at {found}");
                 }
 
-                string? videoPath = null;
-                if (video is null && File.Exists(subtitle) && VideoBeside(record, subtitle, finder) is { } beside)
+                if (video is null && !record.HasHash && File.Exists(subtitle) && VideoBeside(record, subtitle, finder) is { } beside)
                 {
                     (video, videoPath) = beside;
                     notes.Add($"Shoko knows the video beside it as video {beside.Video.VideoID}");
+                }
+
+                if (video is null && numbered is not null)
+                {
+                    Orphan(record.HasHash
+                        ? $"Shoko's video {numbered.VideoID} is another file now, and Shoko does not know the one this subtitle was written for; it is left where it is"
+                        : $"the video is no longer at its path, and without its hash it is not clear that Shoko's video {numbered.VideoID} is still the same one; the subtitle is left where it is", subtitle, cleanable: false);
+                    continue;
                 }
 
                 if (video is null)
@@ -334,7 +373,7 @@ public sealed class SidecarRecords
                 }
 
                 var sameVideo = video.VideoID == record.VideoID;
-                if (sameVideo && string.IsNullOrEmpty(record.Ed2k) && !string.IsNullOrEmpty(video.Ed2k))
+                if (sameVideo && !record.HasHash && !string.IsNullOrEmpty(video.Ed2k))
                 {
                     // Filled in even in a dry run: it renames nothing, and lets a later repair find the video if Shoko loses its ID.
                     record.Ed2k = video.Ed2k;
@@ -355,8 +394,8 @@ public sealed class SidecarRecords
                     }
                     else
                     {
-                        // The video's file this subtitle follows: one no other record of the video is at.
-                        var claimed = all.Where(r => r != record && r.VideoID == video.VideoID).Select(r => r.VideoPath).ToHashSet(StringComparer.Ordinal);
+                        // The video's file this subtitle follows: one no other record is at.
+                        var claimed = all.Where(r => r != record).Select(r => r.VideoPath).ToHashSet(StringComparer.Ordinal);
                         var candidates = video.Paths.Where(p => !claimed.Contains(p)).ToList();
                         if (candidates.Count > 1)
                         {
@@ -481,6 +520,41 @@ public sealed class SidecarRecords
     {
         lock (_lock)
             return [.. Load().Where(r => !File.Exists(r.VideoPath) || !File.Exists(r.Path))];
+    }
+
+    /// <summary>
+    /// Fills in the hash and size of records without them (written before
+    /// 0.4.1) whose video is still at its path, so that a later repair knows
+    /// the video again once it was renamed or got another ID.
+    /// </summary>
+    public void FillHashes(IVideoFinder finder)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var record in Load().Where(r => !r.HasHash && File.Exists(r.VideoPath)))
+            {
+                if (finder.ByPath(record.VideoPath) is not { Size: > 0 } video || string.IsNullOrEmpty(video.Ed2k))
+                    continue;
+                record.Ed2k = video.Ed2k;
+                record.FileSize = video.Size;
+                changed = true;
+            }
+
+            if (changed)
+                Save();
+        }
+    }
+
+    // Whether the video is on disk after all, whatever Shoko says: at its
+    // path, or beside the subtitle under the subtitle's name.
+    private static bool VideoStillThere(SidecarRecord record, string subtitle)
+    {
+        if (File.Exists(record.VideoPath))
+            return true;
+        var suffix = SuffixOf(record);
+        return suffix.Length > 0 && subtitle.EndsWith(suffix, StringComparison.Ordinal)
+            && File.Exists(subtitle[..^suffix.Length] + System.IO.Path.GetExtension(record.VideoPath));
     }
 
     // A file with the subtitle's content, in the folder it was in, its
