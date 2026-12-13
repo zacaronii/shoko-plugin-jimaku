@@ -218,13 +218,18 @@ up by hand:
   old subtitle is not moved over, since another release is often timed
   differently.
 - The orphaned subtitle is deleted once it has been orphaned for a day
-  (seen on more than one hourly check), and its entry forgotten, but only
-  when Shoko no longer has its video under any ID or hash (a re-import is
-  re-linked instead), or the video's other files all have their own
-  subtitle; when its video file is no longer on disk; when it is still exactly as written (a file changed since is
-  kept and listed); and when its folder can be reached (a drive that is
-  offline is left alone, and the day starts over once it is back). A
-  video Shoko still has but cannot reach a file of is never cleaned up.
+  (seen on more than one hourly check), and its entry forgotten. All of this
+  must be true:
+  - Shoko no longer has its video under any ID or hash (a re-import is
+    re-linked instead), or the video's other files all have their own
+    subtitle from the plugin.
+  - Its video file is no longer on disk.
+  - It is still exactly as written. A file changed since is kept and listed.
+  - Its folder can be reached. A drive that is offline is left alone, and
+    the day starts over once it is back.
+- A video Shoko still has but cannot reach a file of is never cleaned up.
+- When the video now has a name at which another video's subtitle still
+  lies, that is a **conflict**: both subtitles stay, and you choose.
 - It follows **Dry run** (the repair lists it as **to clean up**) and the
   **Clean up orphaned subtitles** setting (on by default; off: orphans are
   only listed, as before). Cleaned-up subtitles show as **cleaned up** in

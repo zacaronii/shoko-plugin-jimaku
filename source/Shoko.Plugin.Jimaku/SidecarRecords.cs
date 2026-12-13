@@ -394,8 +394,9 @@ public sealed class SidecarRecords
                     }
                     else
                     {
-                        // The video's file this subtitle follows: one no other record is at.
-                        var claimed = all.Where(r => r != record).Select(r => r.VideoPath).ToHashSet(StringComparer.Ordinal);
+                        // The video's file this subtitle follows: one no other record of the same video is at. Another
+                        // video's record is in the way only with its subtitle, which is a conflict and not an orphan.
+                        var claimed = all.Where(r => r != record && (r.HasHash ? r.IsFor(video) : r.VideoID == video.VideoID)).Select(r => r.VideoPath).ToHashSet(StringComparer.Ordinal);
                         var candidates = video.Paths.Where(p => !claimed.Contains(p)).ToList();
                         if (candidates.Count > 1)
                         {

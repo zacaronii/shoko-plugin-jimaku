@@ -676,4 +676,32 @@ public class RepairTests
         Assert.True(File.Exists(secondSubtitle));
         Assert.Equal(secondSubtitle, Assert.Single(s.Records.All).Path);
     }
+
+    [Fact]
+    public void AnotherVideosFileTakenOver_IsAConflict_AndTheRightSubtitleIsKept()
+    {
+        using var s = new Setup();
+        var (first, firstSubtitle) = s.Written(1, "Show - 01.mkv", "古い");
+        var (second, secondSubtitle) = s.Written(2, "Show - 01 v2.mkv", "新しい");
+        // The first release is deleted, and the second takes its name; the subtitles stay behind.
+        File.Delete(first);
+        s.Shoko.Remove(1);
+        s.Hashes.Remove(1);
+        s.RenameOutside(2, second, "Show - 01.mkv");
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Contains(s.Repair.RepairStale(), r => (r.Status, r.Path, r.Target) == (RepairStatus.Conflict, secondSubtitle, firstSubtitle));
+            s.Time.Advance(Day);
+        }
+
+        Assert.Equal(Subs.Ass("新しい"), File.ReadAllBytes(secondSubtitle));
+        Assert.Equal(Subs.Ass("古い"), File.ReadAllBytes(firstSubtitle));
+        Assert.Equal(2, s.Records.All.Count);
+
+        // With the old one out of the way, the right one takes its place.
+        File.Delete(firstSubtitle);
+        Assert.Contains(s.Repair.RepairStale(), r => r.Status is RepairStatus.Repaired);
+        Assert.Equal(Subs.Ass("新しい"), File.ReadAllBytes(firstSubtitle));
+    }
 }
