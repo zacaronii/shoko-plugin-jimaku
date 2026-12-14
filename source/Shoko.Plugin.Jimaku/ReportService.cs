@@ -53,14 +53,14 @@ public sealed class ReportService
     /// </summary>
     public UndoResult UndoSeries(int anidbAnimeID)
     {
-        var cache = new Dictionary<int, int>();
+        var cache = new Dictionary<int, VideoSeries?>();
         int SeriesOf(SidecarRecord r)
         {
             if (r.AnidbAnimeID > 0)
                 return r.AnidbAnimeID;
-            if (!cache.TryGetValue(r.VideoID, out var id))
-                cache[r.VideoID] = id = _lookup?.SeriesOfVideo(r.VideoID)?.AnidbAnimeID ?? 0;
-            return id;
+            if (!cache.TryGetValue(r.VideoID, out var series))
+                cache[r.VideoID] = series = _lookup?.SeriesOfVideo(r.VideoID);
+            return series?.IsFor(r) is true ? series.AnidbAnimeID : 0;
         }
 
         var removed = new HashSet<int>();

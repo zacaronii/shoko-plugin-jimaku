@@ -9,13 +9,23 @@ public class QueueTests
 
         public Dictionary<int, DescribeResult> Videos { get; } = [];
 
+        /// <summary>Runs before each video is looked up.</summary>
+        public Action? OnDescribe { get; set; }
+
         public SubtitleQueue Queue { get; }
 
         public Setup()
         {
             H.Map[10] = [new MappingTarget(100, 1, 12, 1)];
             H.Jimaku.Add(new FakeJimaku.Entry(7, 100, "Test Show"), ("Test Show - 01.ass", Subs.Ass("1")), ("Test Show - 02.ass", Subs.Ass("2")));
-            Queue = new SubtitleQueue(id => Videos.TryGetValue(id, out var d) ? d : null, () => Videos.Keys, H.Service, H.Records, () => H.Config, H.Time, H.Log);
+            Queue = New();
+        }
+
+        /// <summary>A queue over the same library and files, as after a restart of Shoko.</summary>
+        public SubtitleQueue New()
+        {
+            string Data(string name) => Path.Combine(H.Library.Root.FullName, ".plugin", name);
+            return new SubtitleQueue(id => { OnDescribe?.Invoke(); return Videos.TryGetValue(id, out var d) ? d : null; }, () => Videos.Keys, H.Service, H.Records, () => H.Config, H.Time, H.Log, new ReportStore(Data("last-scan.json"), H.Time, H.Log), waiting: new WaitingStore(Data("waiting-videos.json"), H.Log));
         }
 
         public string Ready(int id, string relativePath, int episode, bool awaiting = false)
@@ -142,6 +152,46 @@ public class QueueTests
     }
 
     [Fact]
+    public async Task AVideoThatMetARefusedKey_IsTriedAgainLater()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Ready(2, "Test Show - 02.mkv", 2);
+        s.H.Jimaku.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+        s.Queue.Enqueue(1);
+        s.Queue.Enqueue(2);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await s.Run();
+        Assert.Equal(["Test Show - 01.mkv", "Test Show - 02.mkv"], s.H.Library.Files());
+
+        s.H.Time.Advance(SubtitleService.RefusedKeyRest);
+        await s.Run();
+        Assert.Equal(["Test Show - 01.ja.ass", "Test Show - 01.mkv", "Test Show - 02.ja.ass", "Test Show - 02.mkv"], s.H.Library.Files());
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task ABadKey_DoesNotKeepVideosOrAScanWaitingForEver()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Ready(2, "Test Show - 02.mkv", 2);
+        s.H.Config.ApiKey = "wrong";
+        s.Queue.StartBackfill();
+        await s.Run();
+        Assert.Equal((false, 0), s.Queue.ScanProgress);
+
+        s.Queue.Enqueue(1);
+        for (var i = 0; i < SubtitleQueue.MaxFailedAttempts; i++)
+        {
+            s.H.Time.Advance(SubtitleService.RefusedKeyRest);
+            await s.Run();
+        }
+
+        Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
     public async Task Backfill_RunsEveryVideo_DryRunFirst_AndCanBeStopped()
     {
         using var s = new Setup();
@@ -165,6 +215,85 @@ public class QueueTests
         Assert.Equal(3, s.Queue.StopBackfill());
         await s.Run();
         Assert.Equal(["Test Show - 01.mkv", "Test Show - 02.mkv"], s.H.Library.Files());
+    }
+
+    [Fact]
+    public async Task AScanCutOffByARestart_GoesOn()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Ready(2, "Test Show - 02.mkv", 2);
+        s.H.Config.Enabled = false;
+        // Shoko stops while the first video's download is on its way.
+        using var stop = new CancellationTokenSource();
+        s.H.Jimaku.Interjections.Enqueue(() =>
+        {
+            stop.Cancel();
+            throw new OperationCanceledException(stop.Token);
+        });
+        s.Queue.StartBackfill();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.Queue.RunDueAsync(stop.Token));
+        await s.Queue.StopAsync(TestContext.Current.CancellationToken);
+
+        var queue = s.New();
+        queue.Restore();
+
+        Assert.Equal((true, 2), queue.ScanProgress);
+        Assert.Equal(-1, queue.StartBackfill().Queued);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await queue.RunDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(["Test Show - 01.ja.ass", "Test Show - 01.mkv", "Test Show - 02.ja.ass", "Test Show - 02.mkv"], s.H.Library.Files());
+        var scan = queue.Report.Snapshot()!;
+        Assert.Equal((2, 2, false), (scan.Total, scan.Items.Count, scan.Stopped));
+        Assert.NotNull(scan.FinishedAt);
+
+        // Nothing is left for the next start.
+        var third = s.New();
+        third.Restore();
+        Assert.Equal(0, third.PendingCount);
+    }
+
+    [Fact]
+    public async Task ARetry_SurvivesARestart_WithItsTimeAndCount_UnlessThePluginIsOff()
+    {
+        using var s = new Setup();
+        s.Videos[1] = new(DescribeStatus.NotLinkedYet, null, "not linked");
+        s.Queue.Enqueue(1);
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        for (var i = 1; i < SubtitleQueue.MaxLinkAttempts; i++)
+        {
+            await s.Run();
+            s.H.Time.Advance(SubtitleQueue.LinkRetryDelay);
+        }
+
+        s.H.Config.Enabled = false;
+        var off = s.New();
+        off.Restore();
+        Assert.Equal(0, off.PendingCount);
+
+        s.H.Config.Enabled = true;
+        var queue = s.New();
+        queue.Restore();
+        Assert.Equal(1, queue.PendingCount);
+        await queue.RunDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, queue.PendingCount); // Not before Shoko had time to start.
+        s.H.Time.Advance(TimeSpan.FromMinutes(3));
+        await queue.RunDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, queue.PendingCount); // That was the last attempt.
+    }
+
+    [Fact]
+    public async Task AStoppedScan_DoesNotComeBack()
+    {
+        using var s = new Setup();
+        s.Ready(1, "Test Show - 01.mkv", 1);
+        s.Queue.StartBackfill();
+        s.Queue.StopBackfill();
+        await s.Run();
+
+        var queue = s.New();
+        queue.Restore();
+        Assert.Equal(0, queue.PendingCount);
     }
 
     [Fact]
@@ -206,5 +335,88 @@ public class QueueTests
 
         Assert.Equal(0, s.Queue.HandleDeleted(1, "/somewhere/else.mkv", [2]));
         Assert.Equal(0, s.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task AScanWhileJimakuRefusesEverything_AsksAFewTimesOnly()
+    {
+        using var s = new Setup();
+        for (var i = 1; i <= 100; i++)
+            s.Ready(i, $"Show/Test Show - {i:000}.mkv", 1);
+        for (var i = 0; i < 1000; i++)
+            s.H.Jimaku.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden));
+
+        s.Queue.StartBackfill();
+        for (var i = 0; i < 180; i++)
+        {
+            await s.Run();
+            s.H.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Equal(0, s.Queue.PendingCount);
+        Assert.Equal(JimakuClient.MaxForbidden * SubtitleQueue.MaxFailedAttempts, s.H.Jimaku.Requests.Count);
+
+        // Jimaku answers again: the tries still to come get their subtitles, without anyone's doing.
+        s.Queue.StartBackfill();
+        await s.Run();
+        s.H.Jimaku.Interjections.Clear();
+        s.H.Time.Advance(SubtitleQueue.FailedRetryDelay);
+        await s.Run();
+        Assert.Equal(100, s.H.Records.All.Count);
+    }
+
+    [Fact]
+    public async Task RefusedFiles_DoNotStopTheSearches_AndAnAnswerStartsTheCountOver()
+    {
+        using var s = new Setup();
+        var ct = TestContext.Current.CancellationToken;
+        var file = (await s.H.Client.GetFilesAsync(7, null, ct))[0];
+        async Task Refused()
+        {
+            s.H.Jimaku.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden));
+            await Assert.ThrowsAsync<HttpRequestException>(() => s.H.Client.DownloadAsync(file, 1 << 20, ct));
+        }
+
+        await Refused();
+        await Refused();
+        await s.H.Client.DownloadAsync(file, 1 << 20, ct);
+        await Refused();
+        await Refused();
+        await Refused();
+        var requests = s.H.Jimaku.Requests.Count;
+        Assert.Contains("403", (await Assert.ThrowsAsync<JimakuException>(() => s.H.Client.DownloadAsync(file, 1 << 20, ct))).Message);
+        Assert.Equal(requests, s.H.Jimaku.Requests.Count);
+
+        Assert.NotNull(await s.H.Client.FindByAnilistAsync(100, ct));
+        s.H.Time.Advance(JimakuClient.ForbiddenRest);
+        await s.H.Client.DownloadAsync(file, 1 << 20, ct);
+    }
+
+    [Fact]
+    public async Task TheReportOfAScan_IsWholeAfterARestart()
+    {
+        using var s = new Setup();
+        for (var i = 1; i <= 9; i++)
+            s.Ready(i, $"Show/Test Show - {i}.mkv", 1);
+        // Shoko stops at the fourth video, soon after the report was saved last.
+        using var stop = new CancellationTokenSource();
+        s.Queue.StartBackfill();
+        var done = 0;
+        s.OnDescribe = () => { if (++done is 4) stop.Cancel(); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.Queue.RunDueAsync(stop.Token));
+        await s.Queue.StopAsync(TestContext.Current.CancellationToken);
+        s.OnDescribe = null;
+
+        var queue = s.New();
+        queue.Restore();
+        for (var i = 0; i < 3; i++)
+        {
+            s.H.Time.Advance(SubtitleQueue.FailedRetryDelay);
+            await queue.RunDueAsync(TestContext.Current.CancellationToken);
+        }
+
+        var scan = queue.Report.Snapshot()!;
+        Assert.Equal((9, 9), (scan.Total, scan.Items.Count));
+        Assert.NotNull(scan.FinishedAt);
     }
 }

@@ -79,7 +79,8 @@ renamer has moved it first), then:
    Only regular episodes are handled. Specials, credits, trailers and files
    that hold several episodes are skipped.
 2. **Finds the AniList entry and episode.** It uses Shoko's own AniList
-   link when the AniList metadata plugin has made one, else the
+   link when the AniList metadata plugin has made one and it covers the
+   episode, else the
    [anibridge-mappings](https://github.com/anibridge/anibridge-mappings)
    file. That file maps AniDB episode ranges to AniList entries, including
    split seasons (AniDB episode 14 may be AniList episode 2 of a second
@@ -176,9 +177,12 @@ video again on its next scan (by its hash), and the plugin can then follow:
   /api/plugin/jimaku/settings/repair?dryRun=true|false` (admins; dry run
   unless told otherwise).
 - For a subtitle whose video is no longer at the recorded path, the video's
-  current file is asked of Shoko by the video's ID, and the subtitle is
-  renamed to the video's new name in the video's folder, keeping its
-  ending (`New Name.ja.ass`).
+  current file is asked of Shoko, and the subtitle is renamed to the video's
+  new name in the video's folder, keeping its ending (`New Name.ja.ass`).
+  The video is known by its ED2K hash and size, not by Shoko's ID alone:
+  Shoko gives the IDs out anew when its database is recreated. When Shoko
+  does not know the video the subtitle was written for, the subtitle and its
+  entry are left as they are.
 - The result lists each subtitle as **renamed**, **fine**, **orphaned**
   (Shoko no longer has the video, or cannot tell which of its files it
   belongs to: the subtitle stays where it is, listed with its series and
@@ -192,9 +196,11 @@ video again on its next scan (by its hash), and the plugin can then follow:
   new file, and every hour, for the subtitles whose video or subtitle is
   not where the list says (it only checks that those files exist).
 - Each subtitle's entry keeps its video's ED2K hash and size (filled in
-  for older entries while the video still has its ID). When Shoko loses a
-  video and imports it again under a new ID, the entry is re-linked by
-  hash, or else to the video Shoko knows beside the subtitle. A subtitle
+  for entries written before 0.4.1 while the video is still at its path).
+  When Shoko imports a video again under a new ID, the entry is re-linked by
+  hash; an entry without one, by its path or to the video Shoko knows beside
+  the subtitle. A video without a hash in its entry that was renamed before
+  the hash could be filled in is not followed. A subtitle
   renamed by hand is found by its content in the folders it is likely in.
 
 It never overwrites a file, and only renames or deletes files the plugin
@@ -212,13 +218,18 @@ up by hand:
   old subtitle is not moved over, since another release is often timed
   differently.
 - The orphaned subtitle is deleted once it has been orphaned for a day
-  (seen on more than one hourly check), and its entry forgotten, but only
-  when Shoko no longer has its video under any ID or hash (a re-import is
-  re-linked instead), or the video's other files all have their own
-  subtitle; when it is still exactly as written (a file changed since is
-  kept and listed); and when its folder can be reached (a drive that is
-  offline is left alone, and the day starts over once it is back). A
-  video Shoko still has but cannot reach a file of is never cleaned up.
+  (seen on more than one hourly check), and its entry forgotten. All of this
+  must be true:
+  - Shoko no longer has its video under any ID or hash (a re-import is
+    re-linked instead), or the video's other files all have their own
+    subtitle from the plugin.
+  - Its video file is no longer on disk.
+  - It is still exactly as written. A file changed since is kept and listed.
+  - Its folder can be reached. A drive that is offline is left alone, and
+    the day starts over once it is back.
+- A video Shoko still has but cannot reach a file of is never cleaned up.
+- When the video now has a name at which another video's subtitle still
+  lies, that is a **conflict**: both subtitles stay, and you choose.
 - It follows **Dry run** (the repair lists it as **to clean up**) and the
   **Clean up orphaned subtitles** setting (on by default; off: orphans are
   only listed, as before). Cleaned-up subtitles show as **cleaned up** in
@@ -265,7 +276,7 @@ plugin logs a failure for each file and writes nothing.
 
    The page's **Report** shows the same counts and, per series, what
    happened to each episode. **Stop scan** drops what the scan still has
-   queued.
+   queued. A scan that Shoko's restart interrupts goes on afterwards.
 5. When the dry-run lines look right, turn **Dry run** off, save, and press
    **Scan whole library** again.
 
@@ -346,10 +357,19 @@ AniDB) is tried again every 10 minutes, six times.
 
 - Searches and file lists are cached (6 hours and 1 hour), so a scan asks
   once per series.
-- A refused API key is logged once; nothing more is asked of Jimaku until
-  the key is changed.
+- When Jimaku refuses the API key, nothing more is asked of it for an hour,
+  or until the key is changed. New files met meanwhile are tried again an
+  hour later, three times in all; a scan lists them as skipped.
+- After three HTTP 403 answers in a row (something before Jimaku keeps the
+  server out), nothing is asked for 25 minutes, so a library scan does not
+  go on asking for every episode. Searches and downloads are counted apart.
+- A download that sends nothing for a minute is given up, and tried again
+  like any other network error.
 - Other failures are logged and the video is tried again after 30 minutes,
   three times in all.
+- The videos still waiting, for a retry or in a scan, are kept in
+  `waiting-videos.json` in the plugin's database folder, and go on after a
+  restart of Shoko.
 - Nothing is ever thrown back into Shoko.
 
 ## Building

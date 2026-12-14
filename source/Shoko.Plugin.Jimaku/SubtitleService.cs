@@ -45,7 +45,8 @@ public enum Outcome
 /// <param name="File">The Jimaku file used or that would be used (with the archive's entry, when one was opened).</param>
 /// <param name="Skip">Why it was skipped, a <see cref="SkipReason"/> value, for the report.</param>
 /// <param name="Note">Something the report should say beside the result: why an embedded Japanese track did not count.</param>
-public sealed record ProcessResult(Outcome Outcome, string Message, string? File = null, string? Skip = null, string? Note = null);
+/// <param name="KeyRefused">Jimaku refused the API key, now or a short while ago.</param>
+public sealed record ProcessResult(Outcome Outcome, string Message, string? File = null, string? Skip = null, string? Note = null, bool KeyRefused = false);
 
 /// <summary>
 /// Why a video was skipped, as the report counts it.
@@ -109,7 +110,12 @@ public sealed class SubtitleService
     // both download it: the second finds the first's copy.
     private readonly SemaphoreSlim _archiveLock = new(1, 1);
 
+    /// <summary>How long a refused key is not used again, so one odd answer does not stop the plugin for good.</summary>
+    internal static readonly TimeSpan RefusedKeyRest = TimeSpan.FromHours(1);
+
     private string? _refusedKey;
+
+    private DateTimeOffset _refusedAt;
 
     private bool _warnedNoKey;
 
@@ -149,10 +155,10 @@ public sealed class SubtitleService
         catch (JimakuException ex) when (ex.IsAuthFailure)
         {
             var key = _config().ApiKey?.Trim();
-            if (_refusedKey != key)
-                _logger.LogWarning("{Message} Nothing more is asked of Jimaku until the key is changed.", ex.Message);
+            _logger.LogWarning("{Message} Nothing more is asked of Jimaku for an hour, or until the key is changed.", ex.Message);
             _refusedKey = key;
-            return new(Outcome.Failed, ex.Message);
+            _refusedAt = _time.GetUtcNow();
+            return new(Outcome.Failed, ex.Message, KeyRefused: true);
         }
         catch (Exception ex) when (ex is JimakuException or HttpRequestException or JsonException or IOException or InvalidDataException or UnauthorizedAccessException or TaskCanceledException)
         {
@@ -181,8 +187,8 @@ public sealed class SubtitleService
             return new(Outcome.Skipped, "no API key", Skip: SkipReason.Other);
         }
 
-        if (key == _refusedKey)
-            return new(Outcome.Skipped, "Jimaku refused this API key earlier", Skip: SkipReason.Other);
+        if (key == _refusedKey && _time.GetUtcNow() - _refusedAt < RefusedKeyRest)
+            return new(Outcome.Skipped, "Jimaku refused this API key earlier", Skip: SkipReason.Other, KeyRefused: true);
 
         string? note = null;
         if (config.SkipIfEmbeddedJapanese && job.HasEmbeddedJapanese)
@@ -235,7 +241,7 @@ public sealed class SubtitleService
 
         // The AniList entry and episode.
         var mapped = await _mappings.GetAsync(job.AnidbAnimeID, cancellationToken).ConfigureAwait(false);
-        var targets = ResolveTargets(job.LinkedAnilistIDs, mapped, config.UseShokoLinks);
+        var targets = ResolveTargets(job.LinkedAnilistIDs, mapped, config.UseShokoLinks, job.EpisodeNumber);
         var target = targets.FirstOrDefault(t => t.Contains(job.EpisodeNumber));
         if (target is null)
             return new(Outcome.NotFound, $"no AniList entry is known for AniDB {job.AnidbAnimeID} episode {job.EpisodeNumber}");
@@ -353,9 +359,11 @@ public sealed class SubtitleService
     /// <summary>
     /// The AniList targets for a series: Shoko's own AniList links first
     /// (refined by the mapping file's episode ranges when it has them), else
-    /// the mapping file's targets. (Tracker Sync's rule.)
+    /// the mapping file's targets. When the episode is given and none of the
+    /// linked targets covers it (Shoko links only the first cour, say), the
+    /// mapping file's targets that cover it are added. (Tracker Sync's rule.)
     /// </summary>
-    public static IReadOnlyList<MappingTarget> ResolveTargets(IReadOnlyList<int> linkedMediaIDs, IReadOnlyList<MappingTarget> mapped, bool useShokoLinks)
+    public static IReadOnlyList<MappingTarget> ResolveTargets(IReadOnlyList<int> linkedMediaIDs, IReadOnlyList<MappingTarget> mapped, bool useShokoLinks, int? episodeNumber = null)
     {
         if (useShokoLinks && linkedMediaIDs.Count > 0)
         {
@@ -370,7 +378,11 @@ public sealed class SubtitleService
             }
 
             if (result.Count > 0)
+            {
+                if (episodeNumber is { } episode && !result.Any(t => t.Contains(episode)))
+                    result.AddRange(mapped.Where(t => t.Contains(episode)));
                 return result;
+            }
         }
 
         return mapped;

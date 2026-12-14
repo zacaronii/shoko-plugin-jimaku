@@ -16,7 +16,8 @@ namespace Shoko.Plugin.Jimaku;
 /// <summary>
 /// Listens for Shoko recognising and moving files, waits until a video has
 /// settled (the renamer has moved it), then handles it, one video at a time.
-/// Also runs the library scan. Nothing is ever thrown back into Shoko.
+/// Also runs the library scan. What still waits is kept on disk, and goes on
+/// after a restart. Nothing is ever thrown back into Shoko.
 /// </summary>
 public sealed class SubtitleQueue : BackgroundService
 {
@@ -29,6 +30,9 @@ public sealed class SubtitleQueue : BackgroundService
     internal static readonly TimeSpan LinkRetryDelay = TimeSpan.FromMinutes(10);
 
     internal static readonly TimeSpan FailedRetryDelay = TimeSpan.FromMinutes(30);
+
+    /// <summary>How often the waiting videos are saved at most while the queue works.</summary>
+    internal static readonly TimeSpan SaveEvery = TimeSpan.FromSeconds(20);
 
     private readonly IVideoService? _videos;
 
@@ -57,6 +61,12 @@ public sealed class SubtitleQueue : BackgroundService
     private readonly object _scanLock = new();
 
     private ScanTally? _scan;
+
+    private readonly WaitingStore? _waiting;
+
+    private volatile bool _waitingChanged;
+
+    private DateTimeOffset _waitingSavedAt;
 
     private sealed class Pending
     {
@@ -95,6 +105,7 @@ public sealed class SubtitleQueue : BackgroundService
         SidecarRecords records,
         ReportStore report,
         ILibraryLookup library,
+        WaitingStore waiting,
         ConfigurationProvider<JimakuConfiguration> configurationProvider,
         ILogger<SubtitleQueue> logger
     ) : this(
@@ -106,7 +117,8 @@ public sealed class SubtitleQueue : BackgroundService
         TimeProvider.System,
         logger,
         report,
-        library.SeriesVideoIDs)
+        library.SeriesVideoIDs,
+        waiting)
     {
         _videos = videos;
         _releases = releases;
@@ -121,8 +133,10 @@ public sealed class SubtitleQueue : BackgroundService
         TimeProvider time,
         ILogger logger,
         ReportStore? report = null,
-        Func<int, IEnumerable<int>>? seriesVideoIDs = null)
+        Func<int, IEnumerable<int>>? seriesVideoIDs = null,
+        WaitingStore? waiting = null)
     {
+        _waiting = waiting;
         _report = report ?? new ReportStore(null, time, logger);
         _seriesVideoIDs = seriesVideoIDs ?? (_ => []);
         _describe = describe;
@@ -156,6 +170,7 @@ public sealed class SubtitleQueue : BackgroundService
     /// <inheritdoc/>
     public override Task StartAsync(CancellationToken cancellationToken)
     {
+        Restore();
         if (_releases is not null)
         {
             _releases.ReleaseSaved += OnReleaseSaved;
@@ -172,7 +187,7 @@ public sealed class SubtitleQueue : BackgroundService
     }
 
     /// <inheritdoc/>
-    public override Task StopAsync(CancellationToken cancellationToken)
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         if (_releases is not null)
         {
@@ -186,7 +201,51 @@ public sealed class SubtitleQueue : BackgroundService
             _videos.VideoFileDeleted -= OnFileDeleted;
         }
 
-        return base.StopAsync(cancellationToken);
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        SaveWaiting();
+        _report.Flush();
+    }
+
+    /// <summary>
+    /// Queues again what waited when Shoko stopped: the rest of a library
+    /// scan, and (while the plugin is on) the videos of events. Their turn
+    /// comes after the settle time at the earliest, so Shoko has started by
+    /// then.
+    /// </summary>
+    internal void Restore()
+    {
+        if (_waiting?.Load() is not { Count: > 0 } saved)
+            return;
+
+        var config = _config();
+        var earliest = _time.GetUtcNow() + TimeSpan.FromSeconds(Math.Clamp(config.SettleSeconds, 10, 3600));
+        lock (_scanLock)
+        {
+            int restored = 0, scan = 0;
+            foreach (var v in saved.Where(v => v.VideoID > 0 && (v.Report || config.Enabled)))
+            {
+                var due = v.DueAt > earliest ? v.DueAt : earliest;
+                if (!_pending.TryAdd(v.VideoID, new Pending { DueAt = due, Attempts = v.Attempts, IsScan = v.IsScan, Report = v.Report }))
+                    continue;
+                restored++;
+                if (v.IsScan)
+                    scan++;
+            }
+
+            if (scan > 0)
+                _scan = new ScanTally { Total = scan };
+            _waitingChanged = true;
+            _logger.LogInformation("{Count} videos still waited when Shoko stopped ({Scan} of a library scan); they are handled now.", restored, scan);
+        }
+    }
+
+    private void SaveWaiting()
+    {
+        if (_waiting is null || !_waitingChanged)
+            return;
+        _waitingChanged = false;
+        _waitingSavedAt = _time.GetUtcNow();
+        _waiting.Save([.. _pending.Select(p => new WaitingVideo(p.Key, p.Value.DueAt, p.Value.Attempts, p.Value.IsScan, p.Value.Report))]);
     }
 
     /// <inheritdoc/>
@@ -231,6 +290,7 @@ public sealed class SubtitleQueue : BackgroundService
                 existing.Report = false;
                 return existing;
             });
+        _waitingChanged = true;
     }
 
     /// <summary>
@@ -295,6 +355,7 @@ public sealed class SubtitleQueue : BackgroundService
                     queued++;
             }
 
+            _waitingChanged = true;
             _scan = new ScanTally { Total = queued };
             var dryRun = _config().DryRun;
             _report.Start(queued, dryRun);
@@ -317,6 +378,7 @@ public sealed class SubtitleQueue : BackgroundService
                     dropped++;
             }
 
+            _waitingChanged = true;
             if (_scan is not null)
             {
                 LogScanSummary("stopped");
@@ -347,10 +409,27 @@ public sealed class SubtitleQueue : BackgroundService
             {
                 FinishScanIfDone();
                 _report.Flush();
+                SaveWaiting();
                 return;
             }
 
-            await HandleAsync(item.Key, item.Value, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await HandleAsync(item.Key, item.Value, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Shoko stops: the video is handled after the restart.
+                _pending.TryAdd(item.Key, item.Value);
+                throw;
+            }
+            finally
+            {
+                _waitingChanged = true;
+            }
+
+            if (_time.GetUtcNow() - _waitingSavedAt >= SaveEvery)
+                SaveWaiting();
         }
     }
 
@@ -377,6 +456,8 @@ public sealed class SubtitleQueue : BackgroundService
                     return existing;
                 });
         }
+
+        _waitingChanged = true;
 
         var dryRun = _config().DryRun;
         _logger.LogInformation("Re-checking AniDB {AnidbID}: {Count} videos queued{DryRun}.", anidbAnimeID, ids.Count, dryRun ? " (dry run)" : string.Empty);
@@ -430,7 +511,10 @@ public sealed class SubtitleQueue : BackgroundService
                 Retry(videoID, pending, TimeSpan.FromSeconds(Math.Max(300, config.SettleSeconds)));
                 _logger.LogDebug("Video {VideoID} waits: {Reason}.", videoID, result.Message);
                 return;
-            case Outcome.Failed when !result.Message.Contains("API key", StringComparison.Ordinal) && pending.Attempts + 1 < MaxFailedAttempts:
+            case Outcome.Failed or Outcome.Skipped when result.KeyRefused && !pending.Report && pending.Attempts + 1 < MaxFailedAttempts:
+                Retry(videoID, pending, SubtitleService.RefusedKeyRest);
+                return;
+            case Outcome.Failed when !result.KeyRefused && pending.Attempts + 1 < MaxFailedAttempts:
                 Retry(videoID, pending, FailedRetryDelay);
                 return;
             case Outcome.NotFound:

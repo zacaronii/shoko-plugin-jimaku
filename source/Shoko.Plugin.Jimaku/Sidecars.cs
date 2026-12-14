@@ -91,7 +91,8 @@ public static class Sidecars
         if (File.Exists(path) || Directory.Exists(path))
             return false;
 
-        var temp = Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.jimaku-partial");
+        // Not the target's name with more added: that could pass the 255 bytes a name may have where the target's does not.
+        var temp = Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, $".{Guid.NewGuid():N}.jimaku-partial");
         try
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))

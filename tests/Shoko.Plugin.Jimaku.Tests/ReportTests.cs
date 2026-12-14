@@ -51,7 +51,10 @@ public class ReportTests
         public Task Run() => Queue.RunDueAsync(TestContext.Current.CancellationToken);
 
         public VideoSeries? SeriesOfVideo(int videoID)
-            => Videos.TryGetValue(videoID, out var d) && d.AnidbAnimeID > 0 ? new(d.AnidbAnimeID, d.Title!, d.Episode!) : null;
+            => Videos.TryGetValue(videoID, out var d) && d.AnidbAnimeID > 0 ? new(d.AnidbAnimeID, d.Title!, d.Episode!, Found.GetValueOrDefault(videoID)) : null;
+
+        /// <summary>The videos themselves, for the tests that check them.</summary>
+        public Dictionary<int, FoundVideo> Found { get; } = [];
 
         public string? SeriesTitle(int anidbAnimeID) => anidbAnimeID switch { 10 => "Test Show", 20 => "Other Show", 30 => "Third Show", _ => null };
 
@@ -217,6 +220,23 @@ public class ReportTests
         Assert.Equal(new UndoResult(1, 0, 0), s.Report.UndoSeries(10));
         Assert.False(File.Exists(one));
         Assert.True(File.Exists(other));
+    }
+
+    [Fact]
+    public void UndoSeries_LeavesAnOldRecordAlone_WhoseVideoNumberIsAnotherVideoNow()
+    {
+        using var s = new Setup();
+        s.Standard();
+        var written = s.H.Library.Video("Third Show/Third Show - 01.mkv");
+        var subtitle = Sidecars.TargetPath(written, "ja", "ass");
+        File.WriteAllBytes(subtitle, Subs.Ass("t1"));
+        s.H.Records.Add(new SidecarRecord { VideoID = 1, VideoPath = written, Path = subtitle, Sha256 = Sidecars.Hash(Subs.Ass("t1")) });
+        // Video 1 is an episode of series 10 now.
+        s.Found[1] = new(1, "hash-1", 1000, [s.Videos[1].Job!.Locations[0].Path]);
+
+        Assert.Equal(new UndoResult(0, 0, 0), s.Report.UndoSeries(10));
+        Assert.True(File.Exists(subtitle));
+        Assert.DoesNotContain(s.Report.Build().Series, r => r.AnidbAnimeID == 10 && r.PluginFiles > 0);
     }
 
     [Fact]

@@ -158,6 +158,83 @@ public class MappingTests
             folder.Delete(recursive: true);
         }
     }
+
+    /// <summary>A store whose downloads are answered by <paramref name="answer"/>, over a cached file of that content and age.</summary>
+    private static MappingStore Store(DirectoryInfo folder, ManualTime time, string? cached, TimeSpan age, Func<HttpResponseMessage> answer)
+    {
+        var file = Path.Combine(folder.FullName, "mappings.json");
+        if (cached is not null)
+        {
+            File.WriteAllText(file, cached);
+            File.SetLastWriteTimeUtc(file, (time.Now - age).UtcDateTime);
+        }
+
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(new LambdaHandler(_ => answer())));
+        return new MappingStore(factory.Object, () => new JimakuConfiguration(), file, time, NullLogger.Instance) { StallLimit = TimeSpan.FromMilliseconds(50) };
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task Store_AStalledDownload_EndsByItself_AndKeepsTheOldFile()
+    {
+        var folder = Directory.CreateTempSubdirectory("jimaku-test");
+        try
+        {
+            var store = Store(folder, new ManualTime(), Sample, TimeSpan.FromDays(30), () => StalledBody.Response([(byte)'{']));
+            Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Equal(["mappings.json"], folder.GetFiles().Select(f => f.Name));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Store_ADamagedRecentFile_IsDownloadedAgain()
+    {
+        var folder = Directory.CreateTempSubdirectory("jimaku-test");
+        try
+        {
+            var time = new ManualTime();
+            var (up, downloads) = (false, 0);
+            var store = Store(folder, time, Sample[..20], TimeSpan.FromHours(1), () =>
+            {
+                downloads++;
+                return up ? FakeJimaku.Json(Sample) : new HttpResponseMessage(HttpStatusCode.BadGateway);
+            });
+
+            // The site is down: nothing known, and it is not asked again for every video.
+            Assert.Empty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Empty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Equal(1, downloads);
+
+            up = true;
+            time.Advance(TimeSpan.FromMinutes(31));
+            Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Equal(2, downloads);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Store_AnAnswerWithoutMappings_DoesNotReplaceTheOldFile()
+    {
+        var folder = Directory.CreateTempSubdirectory("jimaku-test");
+        try
+        {
+            var store = Store(folder, new ManualTime(), Sample, TimeSpan.FromDays(30), () => FakeJimaku.Json("""{"message":"down for maintenance"}"""));
+            Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Equal(Sample, File.ReadAllText(Path.Combine(folder.FullName, "mappings.json")));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
 }
 
 /// <summary>A JSON document made of a head, any number of spaces and a tail, produced as it is read.</summary>
